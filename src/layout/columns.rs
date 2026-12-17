@@ -30,6 +30,11 @@ const MESSAGE_LABEL_SPAN_PADDING: i32 = 20;
 /// `default_monospace_width` (7px/char).
 const CHAR_WIDTH_PX: i32 = 7;
 
+/// Measured monospace advance at `font-size="13"` (~7.80px/char in real
+/// browsers) used for shaped participant roles so centered labels clear icons
+/// and chrome cleanly.
+const MONO_13_CHAR_PX: i32 = 8;
+
 pub(super) struct ParticipantColumns {
     pub(super) participants: Vec<ParticipantBox>,
     pub(super) centers_by_id: BTreeMap<String, i32>,
@@ -39,34 +44,47 @@ pub(super) struct ParticipantColumns {
     pub(super) created_display_lines: BTreeMap<String, (Vec<String>, ParticipantRole)>,
 }
 
-/// Role-aware `(min_width, horizontal_padding)` so shaped participant icons
-/// (stick figure, queue end-caps, hexagon bevels, stacked collection tabs)
-/// retain clear separation from centered label text.
-fn role_width_metrics(role: ParticipantRole) -> (i32, i32) {
+/// Role-aware `(min_width, horizontal_padding, char_px)` so shaped participant
+/// icons (stick figure, queue end-caps, hexagon bevels, vertical rails, stacked
+/// collection tabs) retain `>= 4px` separation from centered label text while
+/// `ParticipantRole::Participant` keeps `(40, 14, 7)` unchanged.
+fn role_width_metrics(role: ParticipantRole) -> (i32, i32, i32) {
     match role {
-        ParticipantRole::Participant => (40, 14),
-        ParticipantRole::Actor => (60, 50),
-        ParticipantRole::Queue => (60, 40),
-        ParticipantRole::Collections => (52, 16),
-        ParticipantRole::Control => (48, 24),
-        ParticipantRole::Boundary | ParticipantRole::Entity | ParticipantRole::Database => (44, 18),
+        ParticipantRole::Participant => (40, 14, CHAR_WIDTH_PX),
+        ParticipantRole::Actor => (64, 52, MONO_13_CHAR_PX),
+        ParticipantRole::Queue => (64, 40, MONO_13_CHAR_PX),
+        ParticipantRole::Control => (52, 28, MONO_13_CHAR_PX),
+        ParticipantRole::Boundary => (48, 22, MONO_13_CHAR_PX),
+        ParticipantRole::Collections => (52, 16, MONO_13_CHAR_PX),
+        ParticipantRole::Entity | ParticipantRole::Database => (44, 18, MONO_13_CHAR_PX),
     }
 }
 
 fn content_participant_width(
     lines: &[String],
     role: ParticipantRole,
+    participant_max_chars: usize,
     options: &LayoutOptions,
 ) -> i32 {
+    let (role_min, role_pad, char_px) = role_width_metrics(role);
     let max_line_px = lines
         .iter()
-        .map(|line| visual_char_count(line) as i32 * CHAR_WIDTH_PX)
+        .map(|line| (visual_char_count(line) as i32).saturating_mul(char_px))
         .max()
         .unwrap_or(0);
-    let (role_min, role_pad) = role_width_metrics(role);
-    let max_width = options.participant_width.max(1);
+    let base_max_width = options.participant_width.max(1);
+    let max_width = if role == ParticipantRole::Participant {
+        base_max_width
+    } else {
+        let text_budget = (participant_max_chars as i32)
+            .saturating_mul(char_px)
+            .max(base_max_width.saturating_sub(14));
+        text_budget.saturating_add(role_pad)
+    };
     let min_width = role_min.min(max_width);
-    (max_line_px + role_pad).clamp(min_width, max_width)
+    max_line_px
+        .saturating_add(role_pad)
+        .clamp(min_width, max_width)
 }
 
 fn label_max_line_px(label: &str) -> i32 {
@@ -113,7 +131,12 @@ pub(super) fn compute_participant_columns(
             options.text_overflow_policy,
         );
         max_participant_line_count = max_participant_line_count.max(lines.len() as i32);
-        widths.push(content_participant_width(&lines, participant.role, options));
+        widths.push(content_participant_width(
+            &lines,
+            participant.role,
+            participant_max_chars,
+            options,
+        ));
         index_by_id.insert(participant.id.clone(), idx);
         lines_per_participant.push(lines);
     }
@@ -217,6 +240,15 @@ pub(super) fn compute_participant_columns(
         }
     }
 
+    widen_gaps_for_wide_box_titles(
+        document,
+        &index_by_id,
+        &widths,
+        &mut gaps,
+        box_padding,
+        min_box_gap,
+    );
+
     let mut participants = Vec::with_capacity(count);
     let mut centers_by_id = BTreeMap::new();
     let mut bounds_by_id = BTreeMap::new();
@@ -266,6 +298,68 @@ pub(super) fn compute_participant_columns(
         max_participant_right,
         participant_height,
         created_display_lines,
+    }
+}
+
+fn widen_gaps_for_wide_box_titles(
+    document: &SequencePage,
+    index_by_id: &BTreeMap<String, usize>,
+    widths: &[i32],
+    gaps: &mut [i32],
+    box_padding: i32,
+    min_box_gap: i32,
+) {
+    let mut group_spans: Vec<(usize, usize, Option<&str>)> = document
+        .participant_groups
+        .iter()
+        .filter_map(|group| {
+            let mut indices = group
+                .participant_ids
+                .iter()
+                .filter_map(|id| index_by_id.get(id).copied());
+            let first = indices.next()?;
+            let (first, last) =
+                indices.fold((first, first), |(lo, hi), idx| (lo.min(idx), hi.max(idx)));
+            Some((first, last, group.label.as_deref()))
+        })
+        .collect();
+    group_spans.sort_by_key(|&(first, last, _)| (last, first));
+
+    for (first, last, label) in group_spans {
+        if last >= gaps.len() {
+            continue;
+        }
+        let inner_span = gaps[first..last]
+            .iter()
+            .copied()
+            .fold(0_i32, i32::saturating_add);
+        let member_box_width = (widths[first] / 2)
+            .saturating_add(inner_span)
+            .saturating_add(widths[last] - (widths[last] / 2))
+            .saturating_add(box_padding.saturating_mul(2));
+        let (box_title_min_width, _) = super::text::group_content_min_size("box", label);
+        if box_title_min_width <= member_box_width {
+            continue;
+        }
+        let box_right_from_last_center = box_title_min_width
+            .saturating_sub(box_padding)
+            .saturating_sub(widths[first] / 2)
+            .saturating_sub(inner_span);
+        let last_id = &document.participants[last].id;
+        let next_id = &document.participants[last + 1].id;
+        let next_box_edges = document
+            .participant_groups
+            .iter()
+            .filter(|group| {
+                !group.participant_ids.iter().any(|id| id == last_id)
+                    && group.participant_ids.iter().any(|id| id == next_id)
+            })
+            .count() as i32;
+        let needed_gap = box_right_from_last_center
+            .saturating_add(min_box_gap)
+            .saturating_add(next_box_edges.saturating_mul(box_padding))
+            .saturating_add(widths[last + 1] / 2);
+        gaps[last] = gaps[last].max(needed_gap);
     }
 }
 
