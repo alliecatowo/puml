@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use puml::layout;
+use puml::model::ParticipantRole;
 use puml::normalize;
 use puml::parser::parse;
 use puml::scene::{LayoutOptions, TextOverflowPolicy};
@@ -307,10 +308,100 @@ B -> A : follow up\n\
         box_group.x,
         box_group.x + box_group.width
     );
+    let b = scene
+        .participants
+        .iter()
+        .find(|p| p.id == "B")
+        .expect("participant B exists");
+    assert!(
+        b.x >= box_group.x + box_group.width + 16,
+        "neighbor B (x={}) must sit >= 16px clear of wide box right ({})",
+        b.x,
+        box_group.x + box_group.width
+    );
     assert!(
         scene.lifelines[1].x - scene.lifelines[0].x >= 96,
         "autonumbered return label '[002] response' should widen column span (got {})",
         scene.lifelines[1].x - scene.lifelines[0].x
+    );
+
+    // Real typed-scene fixture: box "Client Side" over Alice must clear Bob by >= 16px.
+    let typed_scene = layout_src(
+        &repo_file("tests/fixtures/e2e/sequence_typed_scene_contract.puml"),
+        LayoutOptions::default(),
+    );
+    let client_box = typed_scene
+        .groups
+        .iter()
+        .find(|g| g.kind == "box")
+        .expect("Client Side box exists");
+    let bob = typed_scene
+        .participants
+        .iter()
+        .find(|p| p.id == "Bob")
+        .expect("Bob exists");
+    assert!(
+        bob.x >= client_box.x + client_box.width + 16,
+        "Bob (x={}) must sit >= 16px clear of 'Client Side' box right ({})",
+        bob.x,
+        client_box.x + client_box.width
+    );
+
+    // Adjacent wide-title box followed immediately by another box (default and custom boxPadding).
+    for extra in ["", "skinparam boxPadding 24\n"] {
+        let adjacent_src = format!(
+            "@startuml\n\
+{extra}\
+box \"Very Long Primary Authentication Gateway Box\" #e0f2fe\n\
+  participant A\n\
+end box\n\
+box \"Downstream\" #fde68a\n\
+  participant B\n\
+end box\n\
+A -> B : call\n\
+@enduml\n"
+        );
+        let adjacent_scene = layout_src(&adjacent_src, LayoutOptions::default());
+        let boxes: Vec<_> = adjacent_scene
+            .groups
+            .iter()
+            .filter(|g| g.kind == "box")
+            .collect();
+        assert_eq!(boxes.len(), 2, "expected two adjacent boxes");
+        assert!(
+            boxes[0].x + boxes[0].width + 16 <= boxes[1].x,
+            "wide box1 right ({}) + 16 must clear adjacent box2 left ({})",
+            boxes[0].x + boxes[0].width,
+            boxes[1].x
+        );
+    }
+
+    // Multi-member wide-title box followed by a non-member participant.
+    let multi_src = "@startuml\n\
+box \"Multi Member Extremely Wide Domain Service Title\" #eef2ff\n\
+  participant A\n\
+  participant B\n\
+end box\n\
+participant C\n\
+A -> B : step\n\
+B -> C : next\n\
+@enduml\n";
+    let multi_scene = layout_src(multi_src, LayoutOptions::default());
+    let multi_box = multi_scene
+        .groups
+        .iter()
+        .find(|g| g.kind == "box")
+        .expect("multi-member box exists");
+    let c = multi_scene
+        .participants
+        .iter()
+        .find(|p| p.id == "C")
+        .expect("participant C exists");
+    assert!(
+        c.x >= multi_box.x + multi_box.width + 16,
+        "participant C (x={}) must sit >= 16px clear of multi-member wide box right ({})",
+        c.x,
+        multi_box.x + multi_box.width
     );
 }
 
@@ -529,62 +620,233 @@ Bob -> Alice: after aligned\n\
 
 #[test]
 fn actor_and_queue_boxes_clear_icons_at_monospace_font_size_13() {
-    // Monospace font-size="13" renders at ~7.8–8.0px/char in browsers/resvg.
+    // Monospace font-size="13" renders at ~7.80–8.0px/char in Chromium/WebKit/resvg.
     const MONO_13_CHAR_PX: i32 = 8;
+    const MIN_CHROME_CLEARANCE: i32 = 4;
 
-    let participants_scene = layout_src(
-        &repo_file("docs/examples/sequence/02_participants.puml"),
-        LayoutOptions::default(),
-    );
-    let user = participants_scene
-        .participants
-        .iter()
-        .find(|p| p.id == "User")
-        .expect("Actor User in 02_participants.puml");
-    let user_cx = user.x + (user.width / 2);
-    let user_arm_right = user.x + 22;
-    let user_half_text = (4 * MONO_13_CHAR_PX) / 2;
-    assert!(
-        user_cx - user_half_text > user_arm_right,
-        "Actor 'User' (x={}, width={}, cx={user_cx}) text left ({}) must clear stick-figure arm ({user_arm_right})",
-        user.x,
-        user.width,
-        user_cx - user_half_text
-    );
+    let fixtures: Vec<(&str, String, &[&str])> = vec![
+        (
+            "docs/examples/sequence/02_participants.puml",
+            repo_file("docs/examples/sequence/02_participants.puml"),
+            &["User", "Q"],
+        ),
+        (
+            "docs/examples/sequence/15_large_diagram.puml",
+            repo_file("docs/examples/sequence/15_large_diagram.puml"),
+            &["Customer", "Mail"],
+        ),
+        (
+            "docs/examples/supported_primitives_participants_messages.puml",
+            repo_file("docs/examples/supported_primitives_participants_messages.puml"),
+            &["U", "G", "S", "Q"],
+        ),
+        (
+            "docs/examples/supported_primitives_lifecycle_structure.puml",
+            repo_file("docs/examples/supported_primitives_lifecycle_structure.puml"),
+            &["Caller"],
+        ),
+        (
+            "tests/fixtures/e2e/participant_kinds.puml",
+            repo_file("tests/fixtures/e2e/participant_kinds.puml"),
+            &["A", "B", "C", "Q"],
+        ),
+        (
+            "inline:wrapped_actor_apache_server",
+            "@startuml\nactor \"Apache Server\" as Apache\nparticipant Client\nApache -> Client : response\n@enduml\n".to_string(),
+            &["Apache"],
+        ),
+    ];
 
-    let large_scene = layout_src(
-        &repo_file("docs/examples/sequence/15_large_diagram.puml"),
-        LayoutOptions::default(),
-    );
-    let mail = large_scene
-        .participants
-        .iter()
-        .find(|p| p.id == "Mail")
-        .expect("Queue Email Queue (Mail) in 15_large_diagram.puml");
-    let mail_cx = mail.x + (mail.width / 2);
-    let max_chars = mail
-        .display_lines
-        .iter()
-        .map(|l| l.chars().count() as i32)
-        .max()
-        .unwrap_or(0);
-    let mail_half_text = (max_chars * MONO_13_CHAR_PX + 1) / 2;
-    let left_ellipse_inner = mail.x + 16;
-    let right_ellipse_inner = mail.x + mail.width - 16;
-    assert!(
-        mail_cx - mail_half_text > left_ellipse_inner,
-        "Queue 'Email\\nQueue' (x={}, width={}, cx={mail_cx}) text left ({}) must clear left ellipse ({left_ellipse_inner})",
-        mail.x,
-        mail.width,
-        mail_cx - mail_half_text
-    );
-    assert!(
-        mail_cx + mail_half_text < right_ellipse_inner,
-        "Queue 'Email\\nQueue' (x={}, width={}, cx={mail_cx}) text right ({}) must clear right ellipse ({right_ellipse_inner})",
-        mail.x,
-        mail.width,
-        mail_cx + mail_half_text
-    );
+    for (rel, src, expected_ids) in fixtures {
+        let scene = layout_src(&src, LayoutOptions::default());
+        let mut checked_ids = Vec::new();
+        for p in &scene.participants {
+            let (left_chrome_inset, right_chrome_inset, role_name) = match p.role {
+                ParticipantRole::Actor => (22, 0, "Actor"),
+                ParticipantRole::Queue => (16, 16, "Queue"),
+                ParticipantRole::Control => (10, 10, "Control"),
+                ParticipantRole::Boundary => (6, 6, "Boundary"),
+                _ => continue,
+            };
+            checked_ids.push(p.id.as_str());
+            let cx = p.x + (p.width / 2);
+            let max_chars = p
+                .display_lines
+                .iter()
+                .map(|l| l.chars().count() as i32)
+                .max()
+                .unwrap_or(0);
+            let half_text = (max_chars * MONO_13_CHAR_PX + 1) / 2;
+            let text_left = cx - half_text;
+            let text_right = cx + half_text;
+            let left_inner = p.x + left_chrome_inset;
+            let right_inner = p.x + p.width - right_chrome_inset;
+            assert!(
+                text_left >= left_inner + MIN_CHROME_CLEARANCE,
+                "{rel}: {role_name} '{}' ({:?}, x={}, w={}, cx={cx}) text_left ({text_left}) must clear left chrome ({left_inner}) by >= {MIN_CHROME_CLEARANCE}px",
+                p.id,
+                p.display_lines,
+                p.x,
+                p.width
+            );
+            assert!(
+                text_right <= right_inner - MIN_CHROME_CLEARANCE,
+                "{rel}: {role_name} '{}' ({:?}, x={}, w={}, cx={cx}) text_right ({text_right}) must clear right chrome ({right_inner}) by >= {MIN_CHROME_CLEARANCE}px",
+                p.id,
+                p.display_lines,
+                p.x,
+                p.width
+            );
+        }
+        for &expected in expected_ids {
+            assert!(
+                checked_ids.contains(&expected),
+                "{rel}: expected shaped participant '{expected}' to be checked, saw {checked_ids:?}"
+            );
+        }
+    }
+}
+
+/// Extract `(left, top, right, bottom)` bounds for all note, ref, and group
+/// container shapes in a rendered sequence SVG.
+fn svg_container_boxes(svg: &str) -> Vec<(&'static str, i32, i32, i32, i32)> {
+    let doc = roxmltree::Document::parse(svg).expect("valid SVG");
+    let mut boxes = Vec::new();
+    for node in doc.descendants() {
+        let fill = node.attribute("fill").unwrap_or("");
+        if fill == "#fff8c4" {
+            if node.has_tag_name("path") {
+                let d = node.attribute("d").expect("note path d");
+                let mut left = None;
+                let mut top = None;
+                let mut right = None;
+                let mut bottom = None;
+                let tokens: Vec<&str> = d.split_whitespace().collect();
+                for (ix, token) in tokens.iter().enumerate() {
+                    if let Some(coords) = token.strip_prefix('M') {
+                        if let Some((xs, ys)) = coords.split_once(',') {
+                            left = xs.parse::<i32>().ok();
+                            top = ys.parse::<i32>().ok();
+                        }
+                    } else if let Some(xs) = token.strip_prefix('L') {
+                        right = xs.parse::<i32>().ok();
+                        let _ = tokens.get(ix + 1);
+                    } else if let Some(ys) = token.strip_prefix('V') {
+                        bottom = ys.parse::<i32>().ok();
+                    }
+                }
+                if let (Some(l), Some(t), Some(r), Some(b)) = (left, top, right, bottom) {
+                    boxes.push(("note", l, t, r, b));
+                }
+            } else if node.has_tag_name("polygon") {
+                let pts = node.attribute("points").expect("hnote polygon points");
+                let coords: Vec<(i32, i32)> = pts
+                    .split_whitespace()
+                    .filter_map(|p| p.split_once(','))
+                    .map(|(x, y)| (x.parse::<i32>().unwrap(), y.parse::<i32>().unwrap()))
+                    .collect();
+                let l = coords.iter().map(|c| c.0).min().unwrap();
+                let r = coords.iter().map(|c| c.0).max().unwrap();
+                let t = coords.iter().map(|c| c.1).min().unwrap();
+                let b = coords.iter().map(|c| c.1).max().unwrap();
+                boxes.push(("note", l, t, r, b));
+            } else if node.has_tag_name("rect") {
+                if let (Some(x), Some(y), Some(w), Some(h)) = (
+                    node.attribute("x").and_then(|v| v.parse::<i32>().ok()),
+                    node.attribute("y").and_then(|v| v.parse::<i32>().ok()),
+                    node.attribute("width").and_then(|v| v.parse::<i32>().ok()),
+                    node.attribute("height").and_then(|v| v.parse::<i32>().ok()),
+                ) {
+                    boxes.push(("note", x, y, x + w, y + h));
+                }
+            }
+        } else if node.has_tag_name("rect") && (fill == "#eef6ff" || fill == "#fafafa") {
+            let kind = if fill == "#eef6ff" { "ref" } else { "group" };
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                node.attribute("x").and_then(|v| v.parse::<i32>().ok()),
+                node.attribute("y").and_then(|v| v.parse::<i32>().ok()),
+                node.attribute("width").and_then(|v| v.parse::<i32>().ok()),
+                node.attribute("height").and_then(|v| v.parse::<i32>().ok()),
+            ) {
+                boxes.push((kind, x, y, x + w, y + h));
+            }
+        }
+    }
+    boxes
+}
+
+#[test]
+fn monospace_12_containers_enclose_ref_note_and_group_text() {
+    let fixtures = [
+        "tests/fixtures/overflow/overflow_multiline_group_ref_note_combo.puml",
+        "tests/fixtures/overflow/overflow_unbroken_tokens.puml",
+        "tests/fixtures/overflow/overflow_note_ref_advanced_forms_nonoverlap.puml",
+        "tests/fixtures/groups/valid_overflow_long_blocks.puml",
+        "docs/examples/sprites/04_bootstrap_icons.puml",
+        "docs/examples/sprites/05_material_icons.puml",
+        "docs/examples/sprites/05_material2_legacy.puml",
+    ];
+
+    for rel in fixtures {
+        let svg = puml::render_source_to_svg(&repo_file(rel))
+            .unwrap_or_else(|e| panic!("{rel} should render: {e:?}"));
+        let (vb_w, _) = svg_viewbox(&svg);
+        let containers = svg_container_boxes(&svg);
+        assert!(
+            !containers.is_empty(),
+            "{rel}: expected at least one ref/note/group container"
+        );
+
+        let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+        let mut checked_texts = 0_usize;
+        for text_node in doc.descendants().filter(|n| n.has_tag_name("text")) {
+            if text_node.attribute("font-size") != Some("12") {
+                continue;
+            }
+            // Skip centered or message-aligned labels; container text is left-aligned (no text-anchor).
+            if text_node.attribute("text-anchor").is_some() {
+                continue;
+            }
+            let Some(content) = text_node.text() else {
+                continue;
+            };
+            let Some(tx) = text_node
+                .attribute("x")
+                .and_then(|v| v.parse::<f64>().ok())
+                .map(|v| v.ceil() as i32)
+            else {
+                continue;
+            };
+            let Some(ty) = text_node.attribute("y").and_then(|v| v.parse::<i32>().ok()) else {
+                continue;
+            };
+            // Match the innermost enclosing container (by area) so notes/refs inside an
+            // outer `alt` group are checked against their own container border.
+            let Some(&(kind, left, _top, right, _bottom)) = containers
+                .iter()
+                .filter(|&&(_, l, t, r, b)| tx >= l && tx <= r && ty > t && ty <= b)
+                .min_by_key(|&&(_, l, t, r, b)| (r - l) * (b - t))
+            else {
+                continue;
+            };
+            let char_count = content.chars().count() as i32;
+            let mono_12_px = (char_count * 15 + 1) / 2;
+            let text_right = tx + mono_12_px;
+            assert!(
+                text_right <= right,
+                "{rel}: {kind} text '{content}' (x={tx}, len={char_count}, mono12_right={text_right}) escapes container right ({right}, left={left})"
+            );
+            assert!(
+                text_right <= vb_w,
+                "{rel}: {kind} text '{content}' (mono12_right={text_right}) escapes viewBox width ({vb_w})"
+            );
+            checked_texts += 1;
+        }
+        assert!(
+            checked_texts > 0,
+            "{rel}: expected to verify at least one 12px container text line"
+        );
+    }
 }
 
 #[test]
@@ -593,6 +855,17 @@ fn participant_only_promoted_targets_preserve_exact_dimensions() {
         .expect("hello.puml renders");
     let basic_svg = puml::render_source_to_svg(&repo_file("docs/examples/sequence/01_basic.puml"))
         .expect("01_basic.puml renders");
+    let notes_svg = puml::render_source_to_svg(&repo_file("docs/examples/sequence/07_notes.puml"))
+        .expect("07_notes.puml renders");
+    let box_svg = puml::render_source_to_svg(&repo_file("docs/examples/sequence/09_box.puml"))
+        .expect("09_box.puml renders");
+    let dense_svg = puml::render_source_to_svg(&repo_file(
+        "tests/fixtures/overflow/overflow_dense_participant_headers.puml",
+    ))
+    .expect("overflow_dense_participant_headers.puml renders");
     assert_eq!(svg_viewbox(&hello_svg), (121, 156));
     assert_eq!(svg_viewbox(&basic_svg), (136, 156));
+    assert_eq!(svg_viewbox(&notes_svg), (327, 380));
+    assert_eq!(svg_viewbox(&box_svg), (333, 302));
+    assert_eq!(svg_viewbox(&dense_svg), (558, 548));
 }

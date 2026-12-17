@@ -315,11 +315,19 @@ pub(super) fn ellipsize(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// Conservative monospace advance at `font-size="12"` (`7.5px/char` = `0.625 * 12`),
+/// keeping `ref`, `group`, `box`, and `note` text inside container borders and
+/// canvas margins across real monospace faces (`7.20–7.50px/char`).
+fn estimate_monospace_12_px_width(line: &str) -> i32 {
+    let chars = line.chars().count() as i32;
+    (chars.saturating_mul(15) + 1) / 2
+}
+
 pub(super) fn multiline_metrics(text: &str) -> (i32, i32) {
     let mut max_width = 0;
     let mut lines = 0;
     for line in text.split('\n') {
-        max_width = max_width.max(estimate_text_px_width(line));
+        max_width = max_width.max(estimate_monospace_12_px_width(line));
         lines += 1;
     }
     (max_width, lines)
@@ -328,7 +336,7 @@ pub(super) fn multiline_metrics(text: &str) -> (i32, i32) {
 pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i32) {
     if kind.eq_ignore_ascii_case("box") {
         let min_width = label
-            .map(|label| estimate_text_px_width(label) + (GROUP_TEXT_INSET_X * 2))
+            .map(|label| estimate_monospace_12_px_width(label) + (GROUP_TEXT_INSET_X * 2))
             .unwrap_or(0);
         return (min_width, 0);
     }
@@ -338,7 +346,7 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
     let mut lines = label.split('\n');
     let header = lines.next().unwrap_or("");
     let header_text = format!("{kind} {header}");
-    let mut max_width = estimate_text_px_width(header_text.trim());
+    let mut max_width = estimate_monospace_12_px_width(header_text.trim());
     let mut height = GROUP_HEADER_BASELINE_Y + GROUP_BOTTOM_PADDING;
 
     if kind.eq_ignore_ascii_case("ref") {
@@ -352,7 +360,7 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
             if lower.starts_with("over ") || lower == "over" {
                 continue;
             }
-            max_width = max_width.max(estimate_text_px_width(line));
+            max_width = max_width.max(estimate_monospace_12_px_width(line));
             body_lines += 1;
         }
         // GROUP_REF_BODY_BASELINE_Y reserves space for the header notch + one line.
