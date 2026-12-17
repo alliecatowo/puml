@@ -214,11 +214,11 @@ fn starts_note_block(trimmed: &str) -> bool {
 fn ends_note_block(trimmed: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     let mut words = lower.split_whitespace();
-    match (words.next(), words.next(), words.next()) {
-        (Some("end"), Some("note" | "hnote" | "rnote"), None) => true,
-        (Some("endnote" | "endhnote" | "endrnote"), None, None) => true,
-        _ => false,
-    }
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some("end"), Some("note" | "hnote" | "rnote"), None)
+            | (Some("endnote" | "endhnote" | "endrnote"), None, None)
+    )
 }
 
 /// Convert PicoUML custom arrow syntax to PlantUML with stereotype suffix.
