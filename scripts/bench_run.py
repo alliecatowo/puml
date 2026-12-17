@@ -63,11 +63,20 @@ def compile_profile(source: Path, stripped: bool) -> dict:
     # Compare the actual release settings, without making comment/whitespace edits
     # invalidate a pair. Build-tool configuration and flags can also affect the code.
     manifest = (source / "Cargo.toml").read_text()
-    profile = re.search(r"(?m)^\[profile\.release\]\s*\n([^\[]*)", manifest)
-    if profile is None:
+    try:
+        import tomllib
+    except ImportError:
+        # System Python on macOS predates tomllib. Fingerprint the release
+        # tables conservatively, including build and per-package overrides.
+        sections = re.split(r"(?m)(?=^[ \t]*\[)", manifest)
+        settings = [
+            section.strip() for section in sections
+            if re.match(r"\s*\[\s*profile\s*\.\s*release\s*[.\]]", section)
+        ]
+    else:
+        settings = tomllib.loads(manifest).get("profile", {}).get("release")
+    if not settings:
         raise ValueError(f"{source}: missing [profile.release]")
-    profile_lines = [line.partition("#")[0].strip() for line in profile[1].splitlines()]
-    settings = dict(line.split("=", 1) for line in profile_lines if line)
     flag_names = {
         "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET",
@@ -75,7 +84,7 @@ def compile_profile(source: Path, stripped: bool) -> dict:
         "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "RUSTUP_TOOLCHAIN",
     }
     configuration = {
-        "release": {key.strip(): value.strip() for key, value in settings.items()},
+        "release": settings,
         "flags": {
             key: value for key, value in os.environ.items()
             if key in flag_names or key.startswith(("CARGO_PROFILE_RELEASE_", "CARGO_TARGET_"))

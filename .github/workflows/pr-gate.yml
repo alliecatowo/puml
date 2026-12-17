@@ -227,7 +227,15 @@ jobs:
           if (( BYTES > BINARY_LIMIT_BYTES )); then
             echo "ERROR: Binary size ${BYTES}B exceeds limit ${BINARY_LIMIT_BYTES}B" >&2; exit 1
           fi
-          ./scripts/bench.sh --skip-build --enforce-gates
+          ./scripts/bench.sh --skip-build --enforce-gates --output-dir "$RUNNER_TEMP/benchmarks"
+      - name: Upload paired CLI measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-benchmarks-${{ github.sha }}
+          retention-days: 14
+          path: ${{ runner.temp }}/benchmarks/latest*
+          if-no-files-found: warn
 
   wasm:
     name: wasm

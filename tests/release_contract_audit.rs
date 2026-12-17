@@ -67,7 +67,7 @@ fn release_docs_capture_release_gate_contract() {
         "bench gate should require explicit baseline updates"
     );
     assert!(
-        bench.contains("--check-artifacts") && bench.contains("validate-artifacts"),
+        bench.contains("--check-artifacts") && bench.contains("command_validate_artifacts("),
         "bench gate should expose checked-in artifact policy validation"
     );
     assert!(

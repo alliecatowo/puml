@@ -142,11 +142,31 @@ class GateContracts(unittest.TestCase):
             self.assertEqual(run(command, capture_output=True).returncode, 1)
             former.write_text(json.dumps(reference))
             self.assertEqual(run(command, capture_output=True).returncode, 0)
+            former.write_text(json.dumps(reports("quick")[1]))
+            mismatch = run(command, capture_output=True, text=True)
+            self.assertEqual(mismatch.returncode, 1)
+            self.assertIn("mode or policy", mismatch.stderr)
+            former.write_text(json.dumps(reference))
             candidate["binary_bytes"] = 16_000_001
+            candidate["scenarios"][0]["mean_ms"] = 260
             current.write_text(json.dumps(candidate))
             failure = run(command, capture_output=True, text=True)
             self.assertEqual(failure.returncode, 1)
-            self.assertIn("binary size", failure.stdout)
+            self.assertIn("binary size 16000001B exceeds 16000000B", failure.stdout)
+            self.assertIn("mean 260.000ms exceeds absolute limit 250.000ms", failure.stdout)
+            self.assertIn("regression 160.000% exceeds limit 10.000%", failure.stdout)
+            self.assertIn("delta 160.000ms exceeds floor 40.000ms", failure.stdout)
+
+    def test_release_build_contract(self):
+        with TemporaryDirectory() as directory, patch.object(bench_run.subprocess, "run") as invoke:
+            root = Path(directory)
+            target = root / "target"
+            self.assertEqual(bench_run.build_release(root, target, False), root / bench_run.RELEASE_BINARY)
+            invoke.assert_called_once_with(
+                ["cargo", "build", "--release", "-p", "puml", "--locked", "--bin", "puml",
+                 "--target-dir", str(target)],
+                cwd=root, check=True,
+            )
 
     def test_alternates_warmups_and_samples_between_independent_files(self):
         with TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
@@ -177,6 +197,16 @@ class GateContracts(unittest.TestCase):
                 bench_run.measure_pair(
                     candidate, PROFILE, "2" * 40, "quick", reference, {**PROFILE, "stripped": True},
                 )
+
+    def test_profile_includes_per_package_overrides(self):
+        with TemporaryDirectory() as directory, patch.object(bench_run, "checked_output", return_value="rustc test"):
+            root = Path(directory)
+            manifest = root / "Cargo.toml"
+            original = '[profile.release]\nopt-level = "z"\n[profile.release-ci]\ninherits = "release"\n'
+            manifest.write_text(original)
+            profile = bench_run.compile_profile(root, False)
+            manifest.write_text(original + '[profile.release.package.example]\nopt-level = 0\n')
+            self.assertNotEqual(bench_run.compile_profile(root, False), profile)
 
     def test_candidate_reuse_requires_exact_receipt(self):
         with TemporaryDirectory() as directory:

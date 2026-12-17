@@ -87,7 +87,14 @@ The full profile measures 12 samples per build and scenario. The quick profile m
 seven. Both use two warmups. The gate fails if a report is incomplete, belongs to a different
 pair, uses a different compiler or profile, or fails evaluation. The JSON reports identify the
 reference revision, measurement session, fixture digests and compiler settings. Use
-`--output-dir PATH` to save reports outside `docs/benchmarks`.
+`--output-dir PATH` to save reports outside `docs/benchmarks`. CI uses a fresh runner
+directory so a failed build cannot publish committed measurements under the current SHA.
+Download `pr-benchmarks-<sha>` or `main-benchmarks-<sha>` to inspect the pair. To check
+the saved evidence, run the following command with paths to the extracted files.
+
+```console
+python3 scripts/bench_gate.py failures --current latest.json --previous latest_reference.json --mode full
+```
 
 The committed mode baselines remain historical trend evidence. An ordinary reporting run
 without `--enforce-gates` shows that historical comparison and reports absolute timing and
