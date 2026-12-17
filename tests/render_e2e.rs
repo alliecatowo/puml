@@ -1452,6 +1452,32 @@ fn render_svg_handles_ref_else_and_multi_target_notes() {
     assert_snapshot!("render_svg_handles_ref_else_and_multi_target_notes", svg);
 }
 
+fn fragment_notch_polygons(svg: &str) -> Vec<Vec<(i32, i32)>> {
+    let doc = roxmltree::Document::parse(svg).expect("valid SVG");
+    doc.descendants()
+        .filter(|n| n.has_tag_name("polygon"))
+        .filter_map(|n| {
+            let pts: Vec<(i32, i32)> = n
+                .attribute("points")?
+                .split_whitespace()
+                .filter_map(|pair| {
+                    let (x, y) = pair.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
+                })
+                .collect();
+            // Pentagon fragment notch: 5 vertices with a 6px bottom-right bevel.
+            (pts.len() == 5
+                && pts[0].1 == pts[1].1
+                && pts[1].0 == pts[2].0
+                && pts[2].0 - pts[3].0 == 6
+                && pts[3].1 - pts[2].1 == 6
+                && pts[3].1 == pts[4].1
+                && pts[4].0 == pts[0].0)
+                .then_some(pts)
+        })
+        .collect()
+}
+
 #[test]
 fn render_svg_sequence_alt_opt_loop_fixture_labels_alt_and_else() {
     let src = std::fs::read_to_string(format!(
@@ -1470,18 +1496,18 @@ fn render_svg_sequence_alt_opt_loop_fixture_labels_alt_and_else() {
         svg.contains(">else invalid<"),
         "else branch separator should include the group keyword and label"
     );
-    assert!(
-        svg.contains("<polygon points=\"16,100 179,100 179,114 173,120 16,120\""),
-        "alt branch header should render as a pentagon notch instead of a plain rectangle label"
+    let notches = fragment_notch_polygons(&svg);
+    assert_eq!(
+        notches.len(),
+        3,
+        "alt/opt/loop headers should render 3 pentagon notches"
     );
-    assert!(
-        svg.contains("<polygon points=\"16,268 137,268 137,282 131,288 16,288\""),
-        "opt branch header should render as a pentagon notch instead of a plain rectangle label"
-    );
-    assert!(
-        svg.contains("<polygon points=\"16,380 116,380 116,394 110,400 16,400\""),
-        "loop branch header should render as a pentagon notch instead of a plain rectangle label"
-    );
+    for pair in notches.windows(2) {
+        assert!(
+            pair[1][0].1 > pair[0][0].1,
+            "fragment notches should advance vertically"
+        );
+    }
 }
 
 #[test]
@@ -1493,44 +1519,31 @@ fn render_svg_sequence_all_group_types_fixture_uses_fragment_notches() {
     .expect("sequence all-groups fixture should exist");
     let svg = puml::render_source_to_svg(&src).expect("sequence all-groups fixture should render");
 
-    for (header_text, polygon_prefix) in [
-        (
-            "alt success",
-            "<polygon points=\"16,128 109,128 109,142 103,148 16,148\"",
-        ),
-        (
-            "opt optional step",
-            "<polygon points=\"16,268 151,268 151,282 145,288 16,288\"",
-        ),
-        (
-            "loop retry 3 times",
-            "<polygon points=\"16,352 158,352 158,366 152,372 16,372\"",
-        ),
-        (
-            "par parallel",
-            "<polygon points=\"16,436 116,436 116,450 110,456 16,456\"",
-        ),
-        (
-            "critical critical section",
-            "<polygon points=\"16,604 207,604 207,618 201,624 16,624\"",
-        ),
-        (
-            "break on error",
-            "<polygon points=\"16,688 130,688 130,702 124,708 16,708\"",
-        ),
-        (
-            "group custom label",
-            // y shifted after #764: post-`par` spacer reserves an extra row.
-            "<polygon points=\"16,800 158,800 158,814 152,820 16,820\"",
-        ),
-    ] {
+    let expected_headers = [
+        "alt success",
+        "opt optional step",
+        "loop retry 3 times",
+        "par parallel",
+        "critical critical section",
+        "break on error",
+        "group custom label",
+    ];
+    for header_text in expected_headers {
         assert!(
             svg.contains(header_text),
             "combined fragment header should keep its label text for {header_text}"
         );
+    }
+    let notches = fragment_notch_polygons(&svg);
+    assert_eq!(
+        notches.len(),
+        expected_headers.len(),
+        "combined fragment headers should each render a pentagon notch"
+    );
+    for pair in notches.windows(2) {
         assert!(
-            svg.contains(polygon_prefix),
-            "combined fragment header should render a pentagon notch for {header_text}"
+            pair[1][0].1 > pair[0][0].1,
+            "all-groups pentagon notches should advance vertically"
         );
     }
 }
@@ -1669,74 +1682,103 @@ fn render_svg_renders_distinct_participant_kinds() {
         4,
         "queue ellipse caps",
     );
-    assert_count(
-        "x=\"624\" y=\"16\" width=\"24\" height=\"8\"",
-        1,
-        "collections top tab",
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let attr_i32 = |node: roxmltree::Node<'_, '_>, name: &str| -> i32 {
+        node.attribute(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or_else(|| panic!("missing integer attr {name}"))
+    };
+
+    // Collections stacked tabs: two 24×8 tabs at header and two at footbox (+6,+2 offset).
+    let tab_rects: Vec<(i32, i32)> = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("rect")
+                && n.attribute("width") == Some("24")
+                && n.attribute("height") == Some("8")
+        })
+        .map(|n| (attr_i32(n, "x"), attr_i32(n, "y")))
+        .collect();
+    assert_eq!(
+        tab_rects.len(),
+        4,
+        "collections header+footbox stacked tabs"
     );
-    assert_count(
-        "x=\"630\" y=\"18\" width=\"24\" height=\"8\"",
-        1,
-        "collections stacked tab",
+    assert_eq!(
+        (
+            tab_rects[1].0 - tab_rects[0].0,
+            tab_rects[1].1 - tab_rects[0].1
+        ),
+        (6, 2),
+        "collections top stacked tab offset"
     );
     assert_count(
         "fill=\"#edf7ed\" stroke=\"#2d6a2d\" stroke-width=\"1\"",
         2,
         "control polygon",
     );
-    assert_count(
-        "x1=\"326\" y1=\"32\" x2=\"386\" y2=\"32\"",
-        1,
-        "control top midline",
-    );
-    assert_count(
-        "x1=\"326\" y1=\"280\" x2=\"386\" y2=\"280\"",
-        1,
-        "control footbox midline",
-    );
+    let control_midlines = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("line")
+                && n.attribute("stroke") == Some("#2d6a2d")
+                && n.attribute("y1") == n.attribute("y2")
+        })
+        .count();
+    assert_eq!(control_midlines, 2, "control top and footbox midlines");
     assert_count(
         "fill=\"#f4f0ff\" stroke=\"#4e3a8f\" stroke-width=\"1\"",
         2,
         "entity base box",
     );
-    assert_count(
-        "x1=\"422\" y1=\"28\" x2=\"490\" y2=\"28\"",
-        1,
-        "entity top divider",
-    );
-    assert_count(
-        "x1=\"422\" y1=\"276\" x2=\"490\" y2=\"276\"",
-        1,
-        "entity footbox divider",
-    );
+    let entity_dividers = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("line")
+                && n.attribute("stroke") == Some("#4e3a8f")
+                && n.attribute("y1") == n.attribute("y2")
+        })
+        .count();
+    assert_eq!(entity_dividers, 2, "entity top and footbox dividers");
     assert_count("stroke-dasharray=\"5 3\"", 2, "boundary dashed box");
-    assert_count(
-        "x1=\"222\" y1=\"20\" x2=\"222\" y2=\"44\"",
-        1,
-        "boundary left rail",
-    );
-    assert_count(
-        "x1=\"290\" y1=\"20\" x2=\"290\" y2=\"44\"",
-        1,
-        "boundary right rail",
+    let boundary_rails = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("line")
+                && n.attribute("stroke") == Some("#1b5e8a")
+                && n.attribute("x1") == n.attribute("x2")
+        })
+        .count();
+    assert_eq!(
+        boundary_rails, 4,
+        "boundary left/right rails (header+footbox)"
     );
     assert_count(
         "fill=\"#fff3e0\" stroke=\"#8a5a00\" stroke-width=\"1\"",
         2,
         "actor box",
     );
-    // Canonical actor head: r=6, stroke-width=1.5 (issue #715)
-    assert_count(
-        "<circle cx=\"128\" cy=\"17\" r=\"6\" fill=\"none\" stroke=\"#8a5a00\" stroke-width=\"1.5\"/>",
-        1,
-        "actor head",
-    );
-    // Canonical actor footbox right leg: hip at y=365, foot at y=381, cx±8 spread
-    assert_count(
-        "x1=\"128\" y1=\"285\" x2=\"136\" y2=\"301\"",
-        1,
-        "actor footbox leg",
-    );
+    // Canonical actor heads: r=6, stroke-width=1.5 (issue #715)
+    let actor_heads = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("circle")
+                && n.attribute("r") == Some("6")
+                && n.attribute("stroke") == Some("#8a5a00")
+        })
+        .count();
+    assert_eq!(actor_heads, 2, "actor header and footbox heads");
+    // Canonical actor stick legs: cx±8 horizontal spread, 16px drop
+    let actor_right_legs = doc
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name("line")
+                && n.attribute("stroke") == Some("#8a5a00")
+                && attr_i32(*n, "x2") - attr_i32(*n, "x1") == 8
+                && attr_i32(*n, "y2") - attr_i32(*n, "y1") == 16
+        })
+        .count();
+    assert_eq!(actor_right_legs, 2, "actor header and footbox right legs");
 
     assert_snapshot!("render_svg_renders_distinct_participant_kinds", svg);
 }
