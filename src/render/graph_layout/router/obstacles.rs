@@ -148,6 +148,39 @@ pub(super) fn detour_x_for_vertical_route(check: VerticalRouteCheck<'_>, clearan
     }
 }
 
+/// Offset a vertical detour lane outward when its y-range overlaps an already
+/// occupied detour track within `MIN_LANE_GAP`, preventing multiple multi-rank
+/// detours from fusing onto the same vertical trunk.
+pub(super) fn separate_detour_lane(
+    initial_x: f64,
+    anchor_x: f64,
+    y1: f64,
+    y2: f64,
+    used_lanes: &mut Vec<(f64, f64, f64)>,
+) -> f64 {
+    const MIN_LANE_GAP: f64 = 16.0;
+    const LANE_STEP: f64 = 20.0;
+    let y_min = y1.min(y2);
+    let y_max = y1.max(y2);
+    let step = if initial_x >= anchor_x {
+        LANE_STEP
+    } else {
+        -LANE_STEP
+    };
+    let mut x = initial_x;
+    for _ in 0..=used_lanes.len() {
+        let conflict = used_lanes.iter().any(|&(ux, uy_min, uy_max)| {
+            (x - ux).abs() < MIN_LANE_GAP && y_min < uy_max && uy_min < y_max
+        });
+        if !conflict {
+            break;
+        }
+        x += step;
+    }
+    used_lanes.push((x, y_min, y_max));
+    x
+}
+
 fn node_rect(node: &NodeSize, positions: &BTreeMap<String, (f64, f64)>) -> Option<Rect> {
     let &(x, y) = positions.get(&node.id)?;
     Some(Rect::new(x, y, node.width, node.height))

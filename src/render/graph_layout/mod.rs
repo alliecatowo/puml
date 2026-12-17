@@ -178,6 +178,21 @@ pub fn layout_hierarchical(
         &group_bounds,
     );
 
+    let has_nested_groups = nodes
+        .iter()
+        .any(|n| n.parent.as_deref().is_some_and(|p| p.contains("::")));
+    let canvas_width = if has_nested_groups {
+        let max_edge_x = routing
+            .edge_paths
+            .values()
+            .flat_map(|pts| pts.iter().map(|&(x, _)| x))
+            .fold(0.0_f64, f64::max);
+        let right_margin = options.canvas_right_margin.unwrap_or(options.canvas_margin);
+        canvas_width.max(max_edge_x + right_margin)
+    } else {
+        canvas_width
+    };
+
     let scene = scene::build_render_scene(scene::SceneBuildInput {
         nodes,
         edges,

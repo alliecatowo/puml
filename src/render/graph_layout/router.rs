@@ -1,6 +1,7 @@
 use super::NodeSize;
 use crate::render::layout_constants::{
     COMPONENT_BOX_HEIGHT, COMPONENT_BOX_WIDTH, EDGE_PORT_FAN_MAX_SHIFT, EDGE_PORT_FAN_SPACING,
+    PKG_TAB_HEIGHT,
 };
 use std::collections::BTreeMap;
 
@@ -15,7 +16,10 @@ pub use contract::EdgeRouting;
 #[cfg(test)]
 pub(super) use contract::RouteOptions;
 pub(super) use contract::{route_edges, ChannelRouter, RouteRequest, Router, RoutingResult};
-use obstacles::{detour_x_for_vertical_route, vertical_route_crosses_node, VerticalRouteCheck};
+use obstacles::{
+    detour_x_for_vertical_route, separate_detour_lane, vertical_route_crosses_node,
+    VerticalRouteCheck,
+};
 
 impl Router for ChannelRouter {
     fn route(&self, request: RouteRequest<'_>) -> RoutingResult {
@@ -91,6 +95,36 @@ impl Router for ChannelRouter {
             m
         };
 
+        let has_nested_groups = nodes
+            .iter()
+            .any(|n| n.parent.as_deref().is_some_and(|p| p.contains("::")));
+
+        // Effective ceiling for inter-rank channel `upper_rank`: for nested
+        // layouts, when a nested sub-frame starts in the lower portion of the
+        // gap (leaving ≥36px above it and ≤20px below its header band), route
+        // horizontal tracks cleanly above the sub-frame instead of pushing them
+        // down onto target 3D cube bevels inside the sub-frame.
+        let channel_ceiling = |upper_rank: usize| -> f64 {
+            let bot = rank_bottom_y.get(&upper_rank).copied().unwrap_or(0.0);
+            let next_top = rank_top_y
+                .get(&(upper_rank + 1))
+                .copied()
+                .unwrap_or(bot + 80.0);
+            if !has_nested_groups {
+                return next_top;
+            }
+            let mut ceiling = next_top;
+            for (group_id, &(_, gy, _, _)) in group_bounds {
+                if !group_id.contains("::") {
+                    continue;
+                }
+                if gy - bot >= 36.0 && gy < next_top {
+                    ceiling = ceiling.min(gy);
+                }
+            }
+            ceiling
+        };
+
         // channel_y(upper_rank): midpoint of the inter-rank gap between rank
         // `upper_rank` and rank `upper_rank + 1`.  With the default rank_separation
         // of 80px the midpoint is 40px below the bottom of the upper rank and 40px
@@ -98,10 +132,7 @@ impl Router for ChannelRouter {
         // bends even after symmetric track fanning.
         let channel_mid_y = |upper_rank: usize| -> f64 {
             let bot = rank_bottom_y.get(&upper_rank).copied().unwrap_or(0.0);
-            let next_top = rank_top_y
-                .get(&(upper_rank + 1))
-                .copied()
-                .unwrap_or(bot + 80.0);
+            let next_top = channel_ceiling(upper_rank);
             (bot + next_top) / 2.0
         };
 
@@ -316,16 +347,27 @@ impl Router for ChannelRouter {
         // adjacent rank, even track 0 sits squarely in the middle of the gap and
         // the horizontal bend segment is clearly visible (≥10px from each port).
 
-        // channel_max_track[ch] = highest track index allocated in that channel
-        let channel_max_track: BTreeMap<usize, usize> = {
-            let mut m: BTreeMap<usize, usize> = BTreeMap::new();
+        // channel_max_track[ch] / channel_min_track[ch] = track index bounds used in that channel
+        let (channel_max_track, channel_min_track): (
+            BTreeMap<usize, usize>,
+            BTreeMap<usize, usize>,
+        ) = {
+            let mut max_m: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut min_m: BTreeMap<usize, usize> = BTreeMap::new();
             for ei in &edge_infos {
                 let track = *edge_track.get(&ei.edge_id).unwrap_or(&0);
-                if ei.src_rank == ei.tgt_rank {
-                    let e = m.entry(ei.src_rank).or_insert(0);
-                    if track > *e {
-                        *e = track;
+                let mut record = |ch: usize| {
+                    let e_max = max_m.entry(ch).or_insert(0);
+                    if track > *e_max {
+                        *e_max = track;
                     }
+                    let e_min = min_m.entry(ch).or_insert(track);
+                    if track < *e_min {
+                        *e_min = track;
+                    }
+                };
+                if ei.src_rank == ei.tgt_rank {
+                    record(ei.src_rank);
                 } else {
                     let (min_r, max_r) = if ei.src_rank < ei.tgt_rank {
                         (ei.src_rank, ei.tgt_rank)
@@ -333,14 +375,11 @@ impl Router for ChannelRouter {
                         (ei.tgt_rank, ei.src_rank)
                     };
                     for ch in min_r..max_r {
-                        let e = m.entry(ch).or_insert(0);
-                        if track > *e {
-                            *e = track;
-                        }
+                        record(ch);
                     }
                 }
             }
-            m
+            (max_m, min_m)
         };
         let channel_edge_owners =
             collect_channel_edge_owners(edge_infos.iter().map(|ei| ChannelEdgeOwner {
@@ -369,7 +408,7 @@ impl Router for ChannelRouter {
             let n_tracks = n_tracks_idx as f64;
             // Compute the inter-rank gap for this channel to bound the fan width.
             let bot = rank_bottom_y.get(&ch).copied().unwrap_or(0.0);
-            let next_top = rank_top_y.get(&(ch + 1)).copied().unwrap_or(bot + 80.0);
+            let next_top = channel_ceiling(ch);
             let gap = next_top - bot;
             // Guard against degenerate (zero or negative) gaps from very tight
             // usecase/dense layouts (#1359): clamp max_half to ≥ 0 so the
@@ -409,6 +448,7 @@ impl Router for ChannelRouter {
         // final polyline always has ≥3 distinct waypoints for cross-rank edges.
 
         let mut paths: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut used_detour_lanes: Vec<(f64, f64, f64)> = Vec::new();
 
         for ei in &edge_infos {
             let src_id = ei.src_id.as_str();
@@ -475,7 +515,7 @@ impl Router for ChannelRouter {
                 // boundary.  Normal layouts (rank_separation ≥ 80px) are unaffected.
                 let soft_clamp_ch_y = |ch: usize, raw: f64| -> f64 {
                     let bot = rank_bottom_y.get(&ch).copied().unwrap_or(0.0);
-                    let next_top = rank_top_y.get(&(ch + 1)).copied().unwrap_or(bot + 80.0);
+                    let next_top = channel_ceiling(ch);
                     let gap = next_top - bot;
                     let clamped = if gap < 16.0 {
                         // Degenerate gap: clamp to exact midpoint.
@@ -484,19 +524,25 @@ impl Router for ChannelRouter {
                         // Normal gap: allow any value strictly within the gap.
                         raw.clamp(bot + 4.0, next_top - 4.0)
                     };
-                    // Package-header avoidance (#1326): push the channel y below
+                    // Package-header avoidance (#1326): push the channel y clear of
                     // any package header band that the channel y would intersect.
-                    // The header band of a package is [gy, gy + PKG_HEADER_ROUTING_CLEARANCE].
-                    // We push whenever the current `result` falls within that band,
-                    // regardless of whether `gy` itself is inside [bot, next_top].
-                    // This handles the case where a tall package frame straddles the
-                    // inter-rank boundary — the frame top (gy) may be above `bot` yet
-                    // the header band still crosses the channel region.
                     let mut result = clamped;
-                    for &(_, gy, _, _) in group_bounds.values() {
+                    for (group_id, &(_, gy, _, _)) in group_bounds {
                         let header_bottom = gy + self.options.package_header_clearance;
-                        // Push whenever result lies within the header band [gy, header_bottom].
-                        if result > gy && result < header_bottom {
+                        if has_nested_groups && !group_id.contains("::") && gy >= bot {
+                            // Top-level dark header bar inside an inter-rank channel:
+                            // use inclusive bounds so a horizontal segment on `gy`
+                            // never merges into the dark bar, and separate pushed
+                            // tracks cleanly inside the white strip below the bar.
+                            let dark_bar_bottom = gy + PKG_TAB_HEIGHT as f64;
+                            if result >= gy - 2.0 && result <= header_bottom + 2.0 {
+                                let min_t = channel_min_track.get(&ch).copied().unwrap_or(0);
+                                let slot = track.saturating_sub(min_t) as f64;
+                                let pushed =
+                                    (dark_bar_bottom + 4.0 + slot * 5.0).min(next_top - 4.0);
+                                result = result.max(pushed);
+                            }
+                        } else if result > gy && result < header_bottom {
                             // Push below the header band; re-clamp to the inter-rank
                             // gap ceiling so we don't overshoot the target row.
                             let pushed = (header_bottom + 4.0).min(next_top - 4.0);
@@ -560,10 +606,21 @@ impl Router for ChannelRouter {
                         last_ch,
                         channel_mid_y(last_ch) + symmetric_offset(last_ch, track),
                     );
-                    let detour_x = detour_x_for_vertical_route(
+                    let raw_detour_x = detour_x_for_vertical_route(
                         vertical_route,
                         self.options.track_spacing * 2.0,
                     );
+                    let detour_x = if has_nested_groups {
+                        separate_detour_lane(
+                            raw_detour_x,
+                            src_port_x,
+                            first_ch_y,
+                            last_ch_y,
+                            &mut used_detour_lanes,
+                        )
+                    } else {
+                        raw_detour_x
+                    };
                     pts.push((src_port_x, first_ch_y));
                     pts.push((detour_x, first_ch_y));
                     pts.push((detour_x, last_ch_y));
@@ -615,7 +672,7 @@ impl Router for ChannelRouter {
                         //   (detour_x, last_ch_y) → (tgt_port_x, last_ch_y) →
                         //   tgt_port
                         pts.pop(); // Remove the (tgt_port_x, ch_y) we just pushed.
-                        let detour_x = detour_x_for_vertical_route(
+                        let raw_detour_x = detour_x_for_vertical_route(
                             drop_route,
                             self.options.track_spacing * 2.0,
                         );
@@ -625,6 +682,17 @@ impl Router for ChannelRouter {
                             last_ch,
                             channel_mid_y(last_ch) + symmetric_offset(last_ch, track),
                         );
+                        let detour_x = if has_nested_groups {
+                            separate_detour_lane(
+                                raw_detour_x,
+                                tgt_port_x,
+                                ch_y,
+                                last_ch_y,
+                                &mut used_detour_lanes,
+                            )
+                        } else {
+                            raw_detour_x
+                        };
                         pts.push((detour_x, ch_y));
                         pts.push((detour_x, last_ch_y));
                         pts.push((tgt_port_x, last_ch_y));

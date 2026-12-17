@@ -118,7 +118,122 @@ pub(super) fn minimise_crossings(
         }
     }
 
+    let has_nested_groups = nodes
+        .iter()
+        .any(|n| n.parent.as_deref().is_some_and(|p| p.contains("::")));
+    if has_nested_groups {
+        let node_scopes: BTreeMap<&str, Vec<&str>> = nodes
+            .iter()
+            .map(|n| {
+                let segs = n
+                    .parent
+                    .as_deref()
+                    .map(|p| p.split("::").filter(|s| !s.is_empty()).collect())
+                    .unwrap_or_default();
+                (n.id.as_str(), segs)
+            })
+            .collect();
+        for ids in rank_order.values_mut() {
+            if ids.len() > 1 {
+                let indexed: Vec<(String, usize)> = ids
+                    .drain(..)
+                    .enumerate()
+                    .map(|(pos, id)| (id, pos))
+                    .collect();
+                let ordered = group_rank_by_scope(indexed, &node_scopes, 0);
+                *ids = ordered.into_iter().map(|(id, _)| id).collect();
+            }
+        }
+    }
+
     rank_order
+}
+
+/// Recursively partition a rank's crossing-minimized node sequence by scope
+/// path component at `depth`, ordering sibling buckets by
+/// `(mean_pos, min_pos, scope_key)` so nodes inside the same hierarchical
+/// container remain contiguous on each rank.
+fn group_rank_by_scope(
+    entries: Vec<(String, usize)>,
+    node_scopes: &BTreeMap<&str, Vec<&str>>,
+    depth: usize,
+) -> Vec<(String, usize)> {
+    if entries.len() <= 1 {
+        return entries;
+    }
+    let any_deeper = entries.iter().any(|(id, _)| {
+        node_scopes
+            .get(id.as_str())
+            .is_some_and(|segs| depth < segs.len())
+    });
+    if !any_deeper {
+        return entries;
+    }
+
+    let mut scoped_buckets: BTreeMap<&str, Vec<(String, usize)>> = BTreeMap::new();
+    let mut direct_singletons: Vec<(String, usize)> = Vec::new();
+    for (id, pos) in entries {
+        let seg = node_scopes
+            .get(id.as_str())
+            .and_then(|segs| segs.get(depth).copied());
+        if let Some(key) = seg {
+            scoped_buckets.entry(key).or_default().push((id, pos));
+        } else {
+            direct_singletons.push((id, pos));
+        }
+    }
+
+    struct Bucket<'a> {
+        scope_key: &'a str,
+        sum_pos: u128,
+        count: u128,
+        min_pos: usize,
+        items: Vec<(String, usize)>,
+        recurse: bool,
+    }
+
+    let mut buckets: Vec<Bucket<'_>> =
+        Vec::with_capacity(scoped_buckets.len() + direct_singletons.len());
+    for (scope_key, items) in scoped_buckets {
+        let sum_pos: u128 = items.iter().map(|(_, p)| *p as u128).sum();
+        let count = items.len() as u128;
+        let min_pos = items.iter().map(|(_, p)| *p).min().unwrap_or(0);
+        buckets.push(Bucket {
+            scope_key,
+            sum_pos,
+            count,
+            min_pos,
+            items,
+            recurse: true,
+        });
+    }
+    for (id, pos) in direct_singletons {
+        buckets.push(Bucket {
+            scope_key: "",
+            sum_pos: pos as u128,
+            count: 1,
+            min_pos: pos,
+            items: vec![(id, pos)],
+            recurse: false,
+        });
+    }
+
+    buckets.sort_by(|a, b| {
+        (a.sum_pos * b.count)
+            .cmp(&(b.sum_pos * a.count))
+            .then_with(|| a.min_pos.cmp(&b.min_pos))
+            .then_with(|| a.scope_key.cmp(b.scope_key))
+    });
+
+    let mut result = Vec::new();
+    for bucket in buckets {
+        if bucket.recurse {
+            result.extend(group_rank_by_scope(bucket.items, node_scopes, depth + 1));
+        } else {
+            result.extend(bucket.items);
+        }
+    }
+    result
 }
 
 /// Count edge crossings touching rank `r`: bilayer(r-1, r) + bilayer(r, r+1).

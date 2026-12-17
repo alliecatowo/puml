@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::model::FamilyDocument;
+use crate::model::{FamilyDocument, FamilyNodeKind};
 use crate::render::svg::escape_text;
 use crate::theme::ComponentStyle;
 
@@ -92,6 +92,22 @@ pub(super) fn render_box_grid_package_frames(
     // These handle nested packages like `node Rack { ... }` inside `package Edge { ... }`.
     // We draw them after top-level packages (so they appear inside), before nodes.
     {
+        const CUBE_BEVEL_OFFSET: i32 = 12;
+        let mut exact_extruded: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut unscoped_extruded: BTreeMap<&str, bool> = BTreeMap::new();
+        for n in &doc.nodes {
+            let is_extruded = matches!(n.kind, FamilyNodeKind::Node | FamilyNodeKind::Frame);
+            exact_extruded.insert(n.name.as_str(), is_extruded);
+            if let Some(alias) = n.alias.as_deref() {
+                exact_extruded.insert(alias, is_extruded);
+            }
+            if let Some(tail) = n.name.rsplit("::").next() {
+                unscoped_extruded
+                    .entry(tail)
+                    .and_modify(|v| *v |= is_extruded)
+                    .or_insert(is_extruded);
+            }
+        }
         let all_group_frames = collect_render_group_frames(&doc.groups);
         let max_group_depth = all_group_frames.iter().map(|f| f.depth).max().unwrap_or(0);
         for frame in &all_group_frames {
@@ -99,7 +115,9 @@ pub(super) fn render_box_grid_package_frames(
                 // Top-level frames are already drawn above
                 continue;
             }
-            // Compute bounding box of all member nodes in this sub-frame
+            // Compute bounding box of all member nodes in this sub-frame,
+            // accounting for the 3D cube bevel (+12px right, -12px top) on
+            // `node` / `frame` shapes so bevels stay inside dashed sub-frames.
             let mut gx_min = i32::MAX;
             let mut gy_min = i32::MAX;
             let mut gx_max = i32::MIN;
@@ -112,9 +130,15 @@ pub(super) fn render_box_grid_package_frames(
                     .get(mid.as_str())
                     .or_else(|| positions.get(lookup_key.as_str()));
                 if let Some(&(bx, by, bw, bh)) = found {
+                    let has_3d_bevel = exact_extruded
+                        .get(mid.as_str())
+                        .or_else(|| unscoped_extruded.get(lookup_key.as_str()))
+                        .copied()
+                        .unwrap_or(false);
+                    let bevel = if has_3d_bevel { CUBE_BEVEL_OFFSET } else { 0 };
                     gx_min = gx_min.min(bx);
-                    gy_min = gy_min.min(by);
-                    gx_max = gx_max.max(bx + bw);
+                    gy_min = gy_min.min(by - bevel);
+                    gx_max = gx_max.max(bx + bw + bevel);
                     gy_max = gy_max.max(by + bh);
                     found_any = true;
                 }
@@ -122,13 +146,16 @@ pub(super) fn render_box_grid_package_frames(
             if !found_any {
                 continue;
             }
-            let depth_outset = (max_group_depth.saturating_sub(frame.depth) as i32) * 8;
-            let pad = 10 + depth_outset;
-            let label_h = 20 + depth_outset;
-            let fx = gx_min - pad;
-            let fy = gy_min - pad - label_h;
-            let fw = gx_max - gx_min + pad * 2;
-            let fh = gy_max - gy_min + pad * 2 + label_h;
+            let level_diff = max_group_depth.saturating_sub(frame.depth) as i32;
+            let side_depth_outset = level_diff * 8;
+            let top_depth_outset = level_diff * 14;
+            let side_pad = 10 + side_depth_outset;
+            let top_pad = 10 + top_depth_outset;
+            let label_h = 20 + top_depth_outset;
+            let fx = gx_min - side_pad;
+            let fy = gy_min - top_pad - label_h;
+            let fw = gx_max - gx_min + side_pad * 2;
+            let fh = gy_max - gy_min + top_pad + label_h + side_pad;
             // Kind-tag suppression (#1372): use label-only (no "package " prefix)
             // for sub-frame headers in component/deployment diagrams.
             let sub_label = frame
