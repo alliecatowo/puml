@@ -120,12 +120,11 @@ if [[ "$MODE" == "full" ]]; then
     fi
 
     export RUSTFLAGS="${RUSTFLAGS:-} -C strip=symbols -C panic=abort ${LTO_ARGS}"
-    cargo build --release -p puml --locked --bin puml
-
     if command -v strip >/dev/null 2>&1; then
       echo "[gate] stripping release binary"
-      strip --strip-unneeded target/release/puml
+      export PUML_BENCH_STRIPPED=1
     fi
+    ./scripts/bench.sh --build-only
 
     BINARY_BYTES="$(binary_size_bytes target/release/puml)"
     echo "[gate] release binary size: ${BINARY_BYTES} bytes (limit ${BINARY_LIMIT_BYTES})"
@@ -144,11 +143,7 @@ if [[ "$MODE" == "full" ]]; then
 else
   if [[ "$SKIP_BENCH" -eq 0 ]]; then
     echo "[gate] benchmark quick profile with enforced gates"
-    if [[ -x "$ROOT_DIR/target/release/puml" ]]; then
-      ./scripts/bench.sh --quick --skip-build --enforce-gates
-    else
-      ./scripts/bench.sh --quick --enforce-gates
-    fi
+    ./scripts/bench.sh --quick --enforce-gates
   else
     echo "[gate] benchmark quick profile skipped (--skip-bench)"
   fi

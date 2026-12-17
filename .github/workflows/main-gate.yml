@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the timing gate builds an exact pinned reference
 
       - name: Free disk space on runner
         shell: bash
@@ -121,6 +123,7 @@ jobs:
             docs/benchmarks/latest.md
             docs/benchmarks/latest.csv
             docs/benchmarks/latest.json
+            docs/benchmarks/latest_reference.json
             docs/benchmarks/latest_trend.md
             docs/benchmarks/latest_trend.json
             docs/benchmarks/render_check_latest.json
