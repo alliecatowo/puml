@@ -16,7 +16,8 @@
 ./scripts/bench.sh --enforce-gates
 ./scripts/bench.sh --quick --enforce-gates
 
-# reuse an already-built release binary after cargo build --release
+# build and record the candidate once, then reuse it for the enforced comparison
+./scripts/bench.sh --build-only
 ./scripts/bench.sh --skip-build --enforce-gates
 
 # refresh mode baseline only after an intentional review
@@ -48,6 +49,7 @@ python3 scripts/oracle_report_summary.py \
 - `docs/benchmarks/latest.md`
 - `docs/benchmarks/latest.csv`
 - `docs/benchmarks/latest.json`
+- `docs/benchmarks/latest_reference.json` (paired runs)
 - `docs/benchmarks/latest_trend.md`
 - `docs/benchmarks/latest_trend.json`
 - `docs/benchmarks/baseline_full.json`
@@ -68,14 +70,35 @@ Current policy version: `bench-gate-v2-2026-05-17`.
 
 - `full` (default):
 - absolute per-scenario mean limit: `250ms`
-- regression limit vs previous `baseline_full.json`: `10%` with absolute delta floor `>40ms`
+- regression limit vs the same-runner full reference: `10%` with absolute delta floor `>40ms`
 - binary size limit (`target/release/puml`): `16,000,000` bytes
 - `quick` (`--quick`):
 - absolute per-scenario mean limit: `350ms`
-- regression limit vs previous `baseline_quick.json`: `20%` with absolute delta floor `>50ms`
+- regression limit vs the same-runner quick reference: `20%` with absolute delta floor `>50ms`
 - binary size limit (`target/release/puml`): `16,000,000` bytes
 
-If no matching mode baseline exists, regression checks are skipped and absolute/binary checks still apply.
+The enforced gate builds the pinned commit recorded in `scripts/bench_gate.py` in its own
+source and target directories. Each run uses the same release compiler and build settings,
+the same inputs, and one Python monotonic timer. Warmups and samples run through fresh,
+non-login Bash processes with an allowlisted environment. The runner alternates candidate
+and reference measurements and validates the output of each of the six commands.
+
+The full profile measures 12 samples per build and scenario. The quick profile measures
+seven. Both use two warmups. The gate fails if a report is incomplete, belongs to a different
+pair, uses a different compiler or profile, or fails evaluation. The JSON reports identify the
+reference revision, measurement session, fixture digests and compiler settings. Use
+`--output-dir PATH` to save reports outside `docs/benchmarks`. CI uses a fresh runner
+directory so a failed build cannot publish committed measurements under the current SHA.
+Download `pr-benchmarks-<sha>` or `main-benchmarks-<sha>` to inspect the pair. To check
+the saved evidence, run the following command with paths to the extracted files.
+
+```console
+python3 scripts/bench_gate.py failures --current latest.json --previous latest_reference.json --mode full
+```
+
+The committed mode baselines remain historical trend evidence. An ordinary reporting run
+without `--enforce-gates` shows that historical comparison and reports absolute timing and
+size warnings.
 
 The binary gate was recalibrated after URL include support added the `ureq`/`rustls`/`ring`
 dependency path. Current release builds are about 10 MB, so the 16 MB ceiling preserves
@@ -87,11 +110,11 @@ or optimization plan instead of blocking all main merges on the pre-URL-include 
 
 - `./scripts/bench.sh` reports gate warnings but exits `0` by default.
 - `scripts/render_check.py` does not write a report unless `--output` is provided.
-- `./scripts/bench.sh --skip-build` skips its internal release build only after confirming `target/release/puml` exists and is executable.
+- `./scripts/bench.sh --skip-build` reuses an executable at `target/release/puml`. Enforced reuse verifies the exact binary, revision, compiler and profile against the receipt from `--build-only`.
 - `./scripts/bench.sh --enforce-gates` exits non-zero on any gate failure.
 - `./scripts/check-all.sh` always runs benchmark gates in enforce mode; full mode reuses the release binary it just built.
 - On failure, inspect `docs/benchmarks/latest_trend.{md,json}` to identify the exact regressing scenario and delta.
-- Baselines are not auto-updated. Use `--update-baseline` only after reviewing variance and approving movement.
+- `--update-baseline` explicitly refreshes historical data after a passing reporting run. Enforced runs leave the historical baselines untouched.
 - If benchmark gate limits or policy metadata change, refresh committed artifacts with `./scripts/bench.sh --quick --update-baseline` and `./scripts/bench.sh --update-baseline`, then confirm `./scripts/bench.sh --check-artifacts` passes.
 
 ## No-Java Baseline

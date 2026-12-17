@@ -16,6 +16,7 @@ mod tokens;
 pub use completion::{
     completion_items, resolve_completion_item, CompletionItem, CompletionItemKind, CompletionList,
 };
+pub(crate) use diagnostics::normalize_with_diagnostics;
 pub use diagnostics::{
     diagnostics, diagnostics_with_options, explain_diagnostic, DiagnosticExplanation,
     DiagnosticsReport, LanguageDiagnostic, SourcePosition, SourceRange,
