@@ -5,14 +5,17 @@ import { chromium, webkit } from 'playwright';
 const base = new URL(process.argv[2] || 'http://127.0.0.1:1111/');
 if (!base.pathname.endsWith('/')) base.pathname += '/';
 
-const browser = process.env.PUML_BROWSER === 'webkit'
+const useWebKit = process.env.PUML_BROWSER === 'webkit';
+const browser = useWebKit
   ? await webkit.launch()
   : await chromium.launch({ executablePath: process.env.PUML_CHROMIUM_EXECUTABLE });
 const viewports = [
   { width: 320, height: 740, mobile: true, colorScheme: 'dark' },
   { width: 390, height: 844, mobile: true, colorScheme: 'dark' },
+  { width: 900, height: 800, mobile: false, colorScheme: 'dark' },
   { width: 1024, height: 900, mobile: false, colorScheme: 'light' },
   { width: 1440, height: 900, mobile: false, colorScheme: 'dark' },
+  { width: 1920, height: 1080, mobile: false, colorScheme: 'light' },
 ];
 
 try {
@@ -36,6 +39,11 @@ try {
       page.setDefaultTimeout(15_000);
       await page.goto(base.toString());
       await assertNoOverflow(page, width);
+      const main = page.getByRole('main');
+      assert.equal(await main.count(), 1, 'homepage has one main landmark');
+      assert((await main.locator('code').allTextContents()).filter((text) => text === '.puml').length >= 2,
+        'homepage prose renders .puml references as inline code');
+      assert.doesNotMatch(await main.innerText(), /`\.puml`/, 'homepage has no raw .puml backticks');
       const nav = page.getByRole('navigation', { name: 'Primary' });
       const navBox = await nav.boundingBox();
       assert(navBox, 'primary navigation must have a box');
@@ -64,6 +72,12 @@ try {
       await preview.waitFor();
       await assertNoOverflow(page, width);
       assert.equal(await diagnostics.boundingBox(), null, 'empty diagnostics must take up no space');
+      await assertPaneHeadersFit(page);
+      await assertDialectWidth(dialect);
+      if (width === 1920) {
+        const workspace = await page.locator('.studio > .container').boundingBox();
+        assert(workspace && workspace.width >= width * 0.85, 'Studio uses at least 85% of the wide viewport');
+      }
 
       for (const control of [example, dialect, reset, copy, render, download]) {
         const box = await control.boundingBox();
@@ -91,7 +105,7 @@ try {
       assert(await dialect.evaluate((node) => node === document.activeElement),
         'Tab must reach the dialect selector from the source editor');
 
-      if (width === 320 || width === 1024) {
+      if (width === 320 || width === 900 || width === 1024) {
         await checkPageDownloads(page, { source, dialect, preview, render, download, reset, mobile });
       }
 
@@ -107,6 +121,12 @@ try {
         await render.click();
         await diagnostics.getByText(/include failed:/).waitFor();
         assert(await download.isDisabled(), 'an incomplete preview cannot be exported');
+        const pill = page.locator('#preview-status .include-pill');
+        await focusWithKeyboard(page, pill);
+        await page.keyboard.press('Space');
+        await pill.locator('.include-pill-detail').waitFor();
+        await page.keyboard.press('Enter');
+        await pill.locator('.include-pill-detail').waitFor({ state: 'hidden' });
         await reset.click();
         await preview.waitFor();
         assert.equal((await source.innerText()).trim(), defaultText.trim());
@@ -137,6 +157,12 @@ try {
         assert.equal(svg.suggestedFilename(), 'diagram.svg');
         assert.equal(await svg.failure(), null);
         assert.match(await readFile(await svg.path(), 'utf8'), /Hi there/);
+
+        await page.goto(new URL('guide/sequence/', base).toString());
+        const fence = page.locator('.puml-fence-toggle').first();
+        await focusWithKeyboard(page, fence);
+        await page.keyboard.press('Enter');
+        assert.equal(await fence.getAttribute('aria-expanded'), 'true');
       }
       console.log(`Studio layout and keyboard smoke passed at ${width} × ${height}`);
     } finally {
@@ -150,6 +176,37 @@ try {
 async function assertNoOverflow(page, width) {
   const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.equal(pageWidth, width, `document width must fit the ${width}px viewport`);
+}
+
+async function assertPaneHeadersFit(page) {
+  for (const header of await page.locator('.editor-shell .pane > header').all()) {
+    assert(await header.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      'toolbar content fits inside its own pane');
+  }
+  const sourceHeader = await page.locator('.pane > header').first().boundingBox();
+  for (const button of ['#reset-btn', '#copy-btn']) {
+    const box = await page.locator(button).boundingBox();
+    assert(sourceHeader && box && box.x >= sourceHeader.x
+      && box.x + box.width <= sourceHeader.x + sourceHeader.width,
+      `${button} fits horizontally inside the source header`);
+  }
+}
+
+async function assertDialectWidth(dialect) {
+  const box = await dialect.boundingBox();
+  assert(box && box.width >= 125, 'dialect selector has room for its label');
+}
+
+async function focusWithKeyboard(page, control) {
+  await control.focus();
+  // Headless WebKit follows platform settings for tabbing to all controls.
+  await page.keyboard.press(useWebKit ? 'Alt+Shift+Tab' : 'Shift+Tab');
+  await page.keyboard.press(useWebKit ? 'Alt+Tab' : 'Tab');
+  assert(await control.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return node === document.activeElement && node.matches(':focus-visible')
+      && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) >= 2;
+  }), 'keyboard traversal shows a visible outline on the control');
 }
 
 async function checkPreviewRecovery(page, { source, preview, render, download, diagnostics, example }) {
@@ -188,6 +245,10 @@ async function checkPreviewRecovery(page, { source, preview, render, download, d
   await render.click();
   await diagnostics.waitFor();
   assert(await download.isDisabled(), 'render errors must block downloads');
+  await focusWithKeyboard(page, diagnostics.locator('.diag-loc').first());
+  await page.keyboard.press('Enter');
+  assert(await source.evaluate((node) => node === document.activeElement),
+    'activating a diagnostic location returns focus to the source');
   await source.fill('@startuml\nAlice -> Bob: recovered\n@enduml');
   await preview.filter({ hasText: 'recovered' }).waitFor();
   assert(await download.isEnabled());
@@ -242,13 +303,12 @@ async function checkPreviewRecovery(page, { source, preview, render, download, d
 async function checkPageDownloads(page, { source, dialect, preview, render, download, reset, mobile }) {
   const picker = page.getByRole('combobox', { name: 'Preview page' });
   await dialect.selectOption('plantuml');
-  if (mobile) {
-    const box = await dialect.boundingBox();
-    assert(box.width >= 125, 'the selected dialect must be readable');
-  }
+  await assertDialectWidth(dialect);
   await source.fill('@startuml\nAlice -> Bob: page-one\nnewpage\nAlice -> Bob: page-two\n@enduml');
   await render.click();
   await picker.waitFor();
+  await assertPaneHeadersFit(page);
+  await assertDialectWidth(dialect);
   assert.equal(await picker.inputValue(), '1');
   if (mobile) assert((await picker.boundingBox()).height >= 44);
   if (!mobile) {
