@@ -9,6 +9,7 @@
 //!   4. Group bounds      — bounding box over all children + padding
 //!   5. Edge routing      — orthogonal channel-based routing (Stage 3)
 
+mod channel_gap;
 mod coordinates;
 mod crossing;
 mod groups;
@@ -17,7 +18,7 @@ mod router;
 mod scene;
 pub mod spline_router;
 
-pub use router::EdgeRouting;
+pub use router::{EdgeRouting, GroupTabSpec};
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,7 @@ use super::layout_constants::{
 };
 use crate::render_core::RenderScene;
 use crate::render_core::RouteChannel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Size specification for one node.
 #[derive(Debug, Clone)]
@@ -113,6 +114,29 @@ pub struct LayoutOptions {
     /// multiple ranks and the collision resolver would otherwise push groups
     /// far to the right instead of allowing natural overlap at the boundary.
     pub skip_group_collision_resolution: bool,
+    /// Optional target maximum row width (px) for wrapping wide single ranks
+    /// into balanced multi-row bands (e.g. wide disconnected or fan-out class
+    /// diagrams).  When `None`, preserves the legacy grouped-rank wrapping
+    /// heuristic.
+    pub max_rank_width: Option<f64>,
+    /// Optional vertical label-header reserve (px) used when computing group
+    /// bounding boxes and resolving group-frame collisions.  Defaults to
+    /// `PKG_TAB_HEIGHT` (40 px) when `None`.
+    pub group_label_reserve: Option<f64>,
+    /// Enable source-level separated channel tracks and converging/diverging
+    /// boundary port fanning so distinct edges never collapse onto a shared
+    /// collinear channel `y` or collide arrowheads on a single port pixel.
+    pub separate_channel_tracks: bool,
+    /// Edge IDs (e.g. `<|--` inheritance edges) that should share a single
+    /// source port when two or more leave the same side of the same parent
+    /// node under `separate_channel_tracks`.
+    pub shared_source_port_edges: BTreeSet<String>,
+    /// Keep nodes sharing a parent group contiguous within each rank during
+    /// crossing minimization, avoiding interleaved package frames.
+    pub cluster_groups_within_rank: bool,
+    /// Optional opaque package header tab specs used by the router to avoid
+    /// routing vertical edge drops across package tabs.
+    pub group_tab_specs: Vec<GroupTabSpec>,
 }
 
 impl Default for LayoutOptions {
@@ -126,6 +150,12 @@ impl Default for LayoutOptions {
             canvas_right_margin: None,
             stack_staggered_group_collisions: false,
             skip_group_collision_resolution: false,
+            max_rank_width: None,
+            group_label_reserve: None,
+            separate_channel_tracks: false,
+            shared_source_port_edges: BTreeSet::new(),
+            cluster_groups_within_rank: false,
+            group_tab_specs: Vec::new(),
         }
     }
 }
@@ -160,23 +190,49 @@ pub fn layout_hierarchical(
     let (ranks, reversed_edges) = rank::assign_ranks(nodes, edges);
 
     // Step 2 — Crossing minimisation (barycenter, 12 sweeps)
-    let rank_order = crossing::minimise_crossings(nodes, edges, &ranks, 12);
+    let rank_order =
+        crossing::minimise_crossings(nodes, edges, &ranks, 12, options.cluster_groups_within_rank);
 
     // Step 3 — Coordinate assignment
-    let (node_positions, canvas_width, canvas_height) =
-        coordinates::assign_coordinates(nodes, &ranks, &rank_order, options);
+    let (node_positions, mut canvas_width, canvas_height) = coordinates::assign_coordinates(
+        nodes,
+        edges,
+        &ranks,
+        &reversed_edges,
+        &rank_order,
+        options,
+    );
 
     // Step 4 — Group bounding boxes
     let group_bounds = groups::compute_group_bounds(nodes, &node_positions, options);
 
     // Step 5 — Orthogonal edge routing (Stage 3: channel-based)
-    let routing = router::route_edges(
+    let route_options = router::RouteOptions {
+        separate_channel_tracks: options.separate_channel_tracks,
+        shared_source_port_edges: options.shared_source_port_edges.clone(),
+        group_tab_specs: options.group_tab_specs.clone(),
+        package_header_clearance: options
+            .group_label_reserve
+            .unwrap_or(router::RouteOptions::default().package_header_clearance),
+        ..router::RouteOptions::default()
+    };
+    let routing = router::route_edges_with_options(
         nodes,
         edges,
         &node_positions,
         &reversed_edges,
         &group_bounds,
+        route_options,
     );
+    if options.separate_channel_tracks {
+        let right_margin = options.canvas_right_margin.unwrap_or(options.canvas_margin);
+        let max_edge_x = routing
+            .edge_paths
+            .values()
+            .flat_map(|pts| pts.iter().map(|&(x, _)| x))
+            .fold(0.0_f64, f64::max);
+        canvas_width = canvas_width.max(max_edge_x + right_margin.max(16.0));
+    }
 
     let scene = scene::build_render_scene(scene::SceneBuildInput {
         nodes,
