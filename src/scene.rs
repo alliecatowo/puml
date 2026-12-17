@@ -115,6 +115,17 @@ pub struct NoteBox {
     pub text: String,
 }
 
+impl NoteBox {
+    pub(crate) const MAX_HEX_BEVEL: i32 = 16;
+
+    pub(crate) fn hex_bevel(&self) -> i32 {
+        match self.kind {
+            NoteKind::Hexagonal => (self.width / 5).clamp(8, Self::MAX_HEX_BEVEL),
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GroupBox {
     pub kind: String,

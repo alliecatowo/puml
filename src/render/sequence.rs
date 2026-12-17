@@ -240,18 +240,27 @@ pub fn render_svg(scene: &Scene) -> String {
                         y += 16;
                     }
                 }
-            } else if let Some(label) = &g.label {
-                // Combined-fragment header: a small pentagon notch at the top-left
-                // showing "<kind> <condition>".
-                let first_line = label.lines().next().unwrap_or("");
-                let header_text = format!("{} {}", g.kind, first_line).trim().to_string();
-                // Estimate the notch width from the text content.
-                let notch_w =
-                    (crate::render_core::text_metrics::estimate_text_width_default(&header_text)
-                        + 16)
-                        .clamp(40, g.width - 4);
+            } else {
+                use crate::render::text_metrics::{
+                    fragment_notch_min_width, FRAGMENT_NOTCH_CUT, FRAGMENT_NOTCH_FRAME_MARGIN,
+                    FRAGMENT_NOTCH_TEXT_INSET,
+                };
+                let (header_text, prior_width) = if let Some(label) = &g.label {
+                    let first_line = label.lines().next().unwrap_or("");
+                    let text = format!("{} {}", g.kind, first_line).trim().to_string();
+                    let width =
+                        crate::render_core::text_metrics::estimate_text_width_default(&text) + 16;
+                    (text, width)
+                } else {
+                    let width = crate::render::text_metrics::monospace_width(&g.kind, 7) + 16;
+                    (g.kind.clone(), width)
+                };
+                // Keep the familiar proportions when they already contain the 12 px label.
+                let notch_w = prior_width
+                    .max(fragment_notch_min_width(&header_text))
+                    .min(g.width.saturating_sub(FRAGMENT_NOTCH_FRAME_MARGIN));
                 let notch_h = 20_i32;
-                let cut = 6_i32;
+                let cut = FRAGMENT_NOTCH_CUT;
                 out.push_str(&format!(
                     "<polygon points=\"{},{} {},{} {},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
                     g.x, g.y,
@@ -262,32 +271,10 @@ pub fn render_svg(scene: &Scene) -> String {
                     group_fill, group_border
                 ));
                 out.push_str(&creole_text(
-                    g.x + 8,
+                    g.x + FRAGMENT_NOTCH_TEXT_INSET,
                     g.y + 14,
                     &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
                     &header_text,
-                    header_font_color,
-                ));
-            } else {
-                // No label — kind only.
-                let notch_w = (crate::render::text_metrics::monospace_width(&g.kind, 7) + 16)
-                    .clamp(40, g.width - 4);
-                let notch_h = 20_i32;
-                let cut = 6_i32;
-                out.push_str(&format!(
-                    "<polygon points=\"{},{} {},{} {},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
-                    g.x, g.y,
-                    g.x + notch_w, g.y,
-                    g.x + notch_w, g.y + notch_h - cut,
-                    g.x + notch_w - cut, g.y + notch_h,
-                    g.x, g.y + notch_h,
-                    group_fill, group_border
-                ));
-                out.push_str(&creole_text(
-                    g.x + 8,
-                    g.y + 14,
-                    &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
-                    &g.kind,
                     header_font_color,
                 ));
             }
@@ -538,7 +525,7 @@ pub fn render_svg(scene: &Scene) -> String {
     }
 
     for n in &scene.notes {
-        render_sequence_note_shape(&mut out, n.kind, n.x, n.y, n.width, n.height, scene);
+        render_sequence_note_shape(&mut out, n, scene);
 
         // Draw a horizontal connector from the note box edge to the target
         // participant's lifeline when the note is placed to the left or right
@@ -573,10 +560,11 @@ pub fn render_svg(scene: &Scene) -> String {
             }
         }
 
+        let text_x = n.x + n.hex_bevel() + 8;
         let mut text_y = n.y + 20;
         for line in n.text.lines() {
             out.push_str(&creole_text(
-                n.x + 8,
+                text_x,
                 text_y,
                 "font-family=\"monospace\" font-size=\"12\"",
                 line,

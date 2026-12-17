@@ -800,6 +800,86 @@ fn svg_container_boxes(svg: &str) -> Vec<(&'static str, i32, i32, i32, i32)> {
     boxes
 }
 
+fn points_of(node: roxmltree::Node<'_, '_>) -> Vec<(i32, i32)> {
+    node.attribute("points")
+        .expect("polygon points")
+        .split_whitespace()
+        .map(|pair| {
+            let (x, y) = pair.split_once(',').expect("polygon x,y pair");
+            (x.parse().expect("integer x"), y.parse().expect("integer y"))
+        })
+        .collect()
+}
+
+fn conservative_mono_12_width(label: &str) -> i32 {
+    (label.chars().count() as i32 * 15 + 1) / 2
+}
+
+#[test]
+fn chrome_fragment_labels_clear_the_beveled_notch_edge() {
+    for (fixture, label) in [
+        (
+            "tests/fixtures/overflow/overflow_multiline_group_ref_note_combo.puml",
+            "alt primary_branch_with_long_label_for_overflow_guardrails",
+        ),
+        (
+            "docs/diagrams/pipeline-sequence.puml",
+            "opt parse warnings present",
+        ),
+    ] {
+        let svg = puml::render_source_to_svg(&repo_file(fixture)).expect("renderable fragment");
+        let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+        let text = doc
+            .descendants()
+            .find(|node| node.has_tag_name("text") && node.text() == Some(label))
+            .expect("rendered fragment text");
+        let notch = text.prev_sibling_element().expect("fragment notch polygon");
+        assert!(notch.has_tag_name("polygon"));
+        let points = points_of(notch);
+        let end: i32 = text.attribute("x").unwrap().parse::<i32>().unwrap()
+            + conservative_mono_12_width(label);
+        assert!(
+            end < points[3].0,
+            "{fixture}: '{label}' reaches {end} past the beveled notch at {}",
+            points[3].0
+        );
+    }
+}
+
+#[test]
+fn chrome_hexagonal_note_labels_fit_between_both_sloped_walls() {
+    let svg = puml::render_source_to_svg(&repo_file(
+        "tests/fixtures/overflow/overflow_note_ref_advanced_forms_nonoverlap.puml",
+    ))
+    .expect("renderable hexagonal note");
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let points = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("polygon") && node.attribute("fill") == Some("#fff8c4"))
+        .map(points_of)
+        .find(|points| points.len() == 6)
+        .expect("hexagonal note polygon");
+    let mut count = 0;
+    for text in doc.descendants().filter(|node| node.has_tag_name("text")) {
+        let Some(label) = text
+            .text()
+            .filter(|label| label.starts_with("alias_note_line_"))
+        else {
+            continue;
+        };
+        count += 1;
+        let left = text.attribute("x").unwrap().parse::<i32>().unwrap();
+        let right = left + conservative_mono_12_width(label);
+        assert!(
+            left > points[0].0 && right < points[1].0,
+            "text span {left}..{right} for '{label}' must clear the hex walls {}..{}",
+            points[0].0,
+            points[1].0
+        );
+    }
+    assert_eq!(count, 2);
+}
+
 #[test]
 fn monospace_12_containers_enclose_ref_note_and_group_text() {
     let fixtures = [

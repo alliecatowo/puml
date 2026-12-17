@@ -371,8 +371,15 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                 aligned,
             } => {
                 let (content_width, text_lines) = multiline_metrics(text);
-                let width_from_text =
-                    content_width + (options.note_padding * 2) + NOTE_TEXT_WIDTH_GUARD_PX;
+                let bevel_width = if matches!(kind, crate::ast::NoteKind::Hexagonal) {
+                    NoteBox::MAX_HEX_BEVEL * 2
+                } else {
+                    0
+                };
+                let width_from_text = content_width
+                    + (options.note_padding * 2)
+                    + NOTE_TEXT_WIDTH_GUARD_PX
+                    + bevel_width;
                 let width = options.note_width.max(width_from_text);
                 let height = (text_lines * TEXT_LINE_HEIGHT) + (options.note_padding * 2);
                 // For `/ note` (aligned), reuse the y of the most-recently placed note

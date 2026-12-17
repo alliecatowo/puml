@@ -1,4 +1,7 @@
-use crate::render::text_metrics::{chunk_text, default_monospace_width};
+use crate::render::text_metrics::{
+    chunk_text, default_monospace_width, estimate_monospace_12_px_width, fragment_notch_min_width,
+    FRAGMENT_NOTCH_FRAME_MARGIN,
+};
 use crate::scene::{Label, LayoutOptions, TextOverflowPolicy};
 use crate::theme::MessageAlign;
 
@@ -315,14 +318,6 @@ pub(super) fn ellipsize(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// Conservative monospace advance at `font-size="12"` (`7.5px/char` = `0.625 * 12`),
-/// keeping `ref`, `group`, `box`, and `note` text inside container borders and
-/// canvas margins across real monospace faces (`7.20–7.50px/char`).
-fn estimate_monospace_12_px_width(line: &str) -> i32 {
-    let chars = line.chars().count() as i32;
-    (chars.saturating_mul(15) + 1) / 2
-}
-
 pub(super) fn multiline_metrics(text: &str) -> (i32, i32) {
     let mut max_width = 0;
     let mut lines = 0;
@@ -341,7 +336,12 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
         return (min_width, 0);
     }
     let Some(label) = label else {
-        return (0, 0);
+        let min_width = if kind.eq_ignore_ascii_case("ref") {
+            0
+        } else {
+            fragment_notch_min_width(kind).saturating_add(FRAGMENT_NOTCH_FRAME_MARGIN)
+        };
+        return (min_width, 0);
     };
     let mut lines = label.split('\n');
     let header = lines.next().unwrap_or("");
@@ -368,9 +368,15 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
         height = GROUP_REF_BODY_BASELINE_Y
             + (body_lines.saturating_sub(1).max(0) * TEXT_LINE_HEIGHT)
             + GROUP_BOTTOM_PADDING;
+        return (max_width + (GROUP_TEXT_INSET_X * 2), height);
     }
 
-    (max_width + (GROUP_TEXT_INSET_X * 2), height)
+    let notch_width =
+        fragment_notch_min_width(header_text.trim()).saturating_add(FRAGMENT_NOTCH_FRAME_MARGIN);
+    (
+        (max_width + GROUP_TEXT_INSET_X * 2).max(notch_width),
+        height,
+    )
 }
 
 pub(super) fn else_separator_label(label: Option<&str>) -> String {

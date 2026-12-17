@@ -1,4 +1,19 @@
 pub(crate) const DEFAULT_MONOSPACE_CHAR_WIDTH: i32 = 7;
+pub(crate) const FRAGMENT_NOTCH_TEXT_INSET: i32 = 8;
+pub(crate) const FRAGMENT_NOTCH_CUT: i32 = 6;
+pub(crate) const FRAGMENT_NOTCH_FRAME_MARGIN: i32 = 4;
+
+/// Conservative 7.5 px advance for the 12 px monospace used in sequence labels.
+pub(crate) fn estimate_monospace_12_px_width(line: &str) -> i32 {
+    let chars = i32::try_from(line.chars().count()).unwrap_or(i32::MAX);
+    chars.saturating_mul(15).saturating_add(1) / 2
+}
+
+pub(crate) fn fragment_notch_min_width(title: &str) -> i32 {
+    estimate_monospace_12_px_width(title)
+        .saturating_add(FRAGMENT_NOTCH_TEXT_INSET + FRAGMENT_NOTCH_CUT + 1)
+        .max(40)
+}
 
 pub(crate) fn default_monospace_width(text: &str) -> i32 {
     monospace_width(text, DEFAULT_MONOSPACE_CHAR_WIDTH)
