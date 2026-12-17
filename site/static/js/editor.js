@@ -7,7 +7,7 @@
 import { EditorView, basicSetup } from 'codemirror';
 import { EditorState, Compartment } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
@@ -278,7 +278,7 @@ async function init() {
       extensions: [
         basicSetup,
         history(),
-        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, {
+        keymap.of([...defaultKeymap, ...historyKeymap, {
           key: 'Mod-Enter', run: () => { render(); return true; },
         }, {
           key: 'Mod-s', preventDefault: true, run: () => { downloadSvg(); return true; },
@@ -286,6 +286,7 @@ async function init() {
         langCompartment.of(pumlLanguage),
         syntaxHighlighting(highlightStyle),
         EditorView.theme({}, { dark: true }),
+        EditorView.contentAttributes.of({ 'aria-label': 'Diagram source' }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             const text = u.state.doc.toString();
@@ -297,7 +298,7 @@ async function init() {
     }),
   });
 
-  setStatus('editor', 'Ready. Type, or load an example. Cmd/Ctrl+Enter to render.', 'ok');
+  setStatus('editor', 'Ready. Ctrl/⌘+Enter to render.', 'ok');
 
   // Warm the renderer in the background while the user reads the page; the
   // first render will then be near-instant.
@@ -538,7 +539,7 @@ function setStatus(which, message, kind = 'ok', revertAfter = false) {
   if (revertAfter) {
     setTimeout(() => {
       if (which === 'preview') txt.textContent = engine ? engine.describe() : '';
-      if (which === 'editor') txt.textContent = 'Ready. Type, or load an example. Cmd/Ctrl+Enter to render.';
+      if (which === 'editor') txt.textContent = 'Ready. Ctrl/⌘+Enter to render.';
     }, 2500);
   }
 }

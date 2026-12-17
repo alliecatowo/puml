@@ -38,3 +38,18 @@ CI: `.github/workflows/pages.yml` runs the steps above on every push to `main` t
 ## Editor architecture
 
 `static/js/editor.js` loads CodeMirror through the shared import map declared in `templates/base.html`, wires the `.puml` `StreamLanguage` from `static/js/puml-lang.js`, and renders previews via the WASM bundle at `static/wasm/puml_wasm.js` (built from `crates/puml-wasm/`). See [`/developer/renderer/`](https://alliecatowo.github.io/puml/developer/renderer/) for the renderer bridge.
+
+## Studio browser regression
+
+With the examples and WASM bundle built, run `zola serve` in `site/`. In
+a second terminal, install and run the headless Chromium check:
+
+```bash
+cd site
+npm ci
+npx playwright install chromium
+npm run test:studio
+```
+
+Pass a different site URL after `--` to test a preview build, for example
+`npm run test:studio -- http://127.0.0.1:1111/puml/`.

@@ -4,46 +4,53 @@
 {% block description %}Write and preview puml diagrams in your browser.{% endblock %}
 
 {% block content %}
-<section class="section" style="border-top: none; padding-top: 28px; padding-bottom: 20px;">
+<main class="studio">
   <div class="container">
-    <h2 style="font-size:32px; margin-top:0;">Studio editor</h2>
-    <p class="sub">
-      Write <code>.puml</code> source on the left, see the rendered SVG on the right.
-      Everything runs locally in your browser &mdash; syntax highlighting via CodeMirror and rendering via the
-      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">puml WASM renderer</a>.
+    <h1>Studio editor</h1>
+    <p class="studio-intro">
+      Write diagram source and preview SVG as you type. The
+      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">puml renderer</a>
+      runs in your browser.
     </p>
 
     <div class="editor-shell">
-      <section class="pane">
+      <section class="pane" aria-labelledby="source-title">
         <header>
-          <span>source.puml</span>
-          <span class="spacer"></span>
-          <select id="example-picker" title="Load a baked example">
-            <option value="">Load example&hellip;</option>
-          </select>
-          <button id="reset-btn" title="Reset to the default example">Reset</button>
-          <button id="copy-btn" title="Copy the source to clipboard">Copy</button>
+          <div class="pane-heading">
+            <h2 id="source-title">source.puml</h2>
+            <a class="preview-jump" href="#preview-pane" aria-label="Jump to preview">Preview &darr;</a>
+          </div>
+          <div class="pane-controls">
+            <select id="example-picker" aria-label="Example">
+              <option value="">Load example&hellip;</option>
+            </select>
+            <button id="reset-btn" type="button" title="Reset to the loaded example">Reset</button>
+            <button id="copy-btn" type="button" title="Copy the source to clipboard">Copy</button>
+          </div>
         </header>
         <div class="editor-host" id="editor-host"></div>
         <div class="diagnostics-panel" id="diagnostics-panel" hidden></div>
         <div class="status-bar" id="editor-status">
-          <span class="dot-status"></span>
-          <span id="editor-status-text">Initializing editor&hellip;</span>
+          <span class="dot-status" aria-hidden="true"></span>
+          <span id="editor-status-text" role="status">Initializing editor&hellip;</span>
         </div>
       </section>
 
-      <section class="pane">
+      <section class="pane" id="preview-pane" aria-labelledby="preview-title" tabindex="-1">
         <header>
-          <span>preview.svg</span>
-          <span class="spacer"></span>
-          <select id="frontend-picker" title="Choose the renderer frontend">
-            <option value="auto">Auto</option>
-            <option value="plantuml">PlantUML</option>
-            <option value="picouml">PicoUML</option>
-            <option value="mermaid">Mermaid</option>
-          </select>
-          <button id="render-btn" title="Render the source on the right">Render &#9655;</button>
-          <button id="download-btn" title="Download the current SVG">Download SVG</button>
+          <div class="pane-heading">
+            <h2 id="preview-title">preview.svg</h2>
+          </div>
+          <div class="pane-controls">
+            <select id="frontend-picker" aria-label="Diagram dialect">
+              <option value="auto">Auto dialect</option>
+              <option value="plantuml">PlantUML</option>
+              <option value="picouml">PicoUML</option>
+              <option value="mermaid">Mermaid</option>
+            </select>
+            <button id="render-btn" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">Render</button>
+            <button id="download-btn" type="button" aria-keyshortcuts="Control+S Meta+S">Download SVG</button>
+          </div>
         </header>
         <div class="preview-host" id="preview-host">
           <div class="preview-placeholder">
@@ -52,13 +59,13 @@
           </div>
         </div>
         <div class="status-bar" id="preview-status">
-          <span class="dot-status"></span>
-          <span id="preview-status-text">Renderer: starting&hellip;</span>
+          <span class="dot-status" aria-hidden="true"></span>
+          <span id="preview-status-text" role="status">Renderer: starting&hellip;</span>
         </div>
       </section>
     </div>
   </div>
-</section>
+</main>
 {% endblock %}
 
 {% block scripts %}
