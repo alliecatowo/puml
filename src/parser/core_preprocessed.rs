@@ -276,14 +276,14 @@ pub(crate) fn parse_preprocessed(source: &str) -> Result<Document, Diagnostic> {
             detected_kind,
             None | Some(DiagramKind::Class | DiagramKind::Object | DiagramKind::UseCase)
         ) {
-            if let Some((kind, end_idx)) = parse_class_scoping_block(&lines, i, line)? {
+            if let Some((kinds, end_idx)) = parse_class_scoping_block(&lines, i, line)? {
                 let scoped_family = scoped_family_kind_for_block(&lines, i, end_idx);
                 detected_kind = Some(select_diagram_kind(detected_kind, scoped_family, span)?);
                 let block_span = Span::new(span.start, lines[end_idx].1.end);
-                statements.push(Statement {
+                statements.extend(kinds.into_iter().map(|kind| Statement {
                     span: block_span,
                     kind,
-                });
+                }));
                 i = end_idx + 1;
                 continue;
             }
