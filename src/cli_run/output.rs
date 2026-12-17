@@ -146,6 +146,20 @@ pub(super) fn write_files_transactionally(
                 ),
             ));
         }
+        if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+            if !dir.is_dir() {
+                cleanup_staged_artifacts(&staged_writes);
+                return Err((
+                    EXIT_IO,
+                    format!(
+                        "failed to write '{}': output directory '{}' does not exist; create it first (for example: mkdir -p '{}')",
+                        target.display(),
+                        dir.display(),
+                        dir.display()
+                    ),
+                ));
+            }
+        }
         let staged = staging_path_for(&target, "stage", pid, idx);
         fs::write(&staged, contents).map_err(|e| {
             cleanup_staged_artifacts(&staged_writes);

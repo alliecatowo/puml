@@ -19,6 +19,42 @@ fn defaults_parse_as_expected() {
     assert!(!cli.preproc);
 }
 
+fn missing_output_dir_case(name: &str, source: &str) {
+    let root =
+        std::env::temp_dir().join(format!("puml-missing-outdir-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let input = root.join("hello.puml");
+    std::fs::write(&input, source).unwrap();
+    let out = root.join("nodir").join("out.svg");
+
+    let cli = Cli::try_parse_from(["puml", input.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .expect("parse");
+    let (code, msg) = crate::cli_run::run(cli).expect_err("missing output dir must fail");
+
+    assert_eq!(code, 2, "{msg}");
+    assert!(msg.contains("output directory"), "{msg}");
+    assert!(msg.contains("does not exist"), "{msg}");
+    assert!(msg.contains("mkdir -p"), "{msg}");
+    assert!(!root.join("nodir").exists());
+    let leftovers: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(leftovers, vec!["hello.puml".to_string()]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn missing_output_dir_single_file_reports_clear_error() {
+    missing_output_dir_case("single", "@startuml\nA->B\n@enduml\n");
+}
+
+#[test]
+fn missing_output_dir_multi_page_reports_clear_error() {
+    missing_output_dir_case("multi", "@startuml\nA->B\nnewpage\nB->A\n@enduml\n");
+}
+
 #[test]
 fn check_conflicts_with_dump() {
     let err = Cli::try_parse_from(["puml", "--check", "--dump", "ast"])
