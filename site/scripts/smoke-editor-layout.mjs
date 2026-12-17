@@ -67,7 +67,7 @@ try {
       const copy = page.getByRole('button', { name: 'Copy', exact: true });
       const render = page.getByRole('button', { name: 'Render', exact: true });
       const download = page.getByRole('button', { name: 'Download SVG' });
-      const preview = page.locator('#preview-host svg').first();
+      const preview = page.locator('#preview-stage > svg').first();
       const diagnostics = page.locator('#diagnostics-panel');
       await source.waitFor();
       await preview.waitFor();
@@ -87,6 +87,12 @@ try {
         if (mobile) assert(box.height >= 44, 'phone controls need a 44px touch target');
       }
       await assertViewportBarFits(page, { width, mobile });
+      if (mobile) {
+        await assertTouchTarget(page.locator('.site-nav .brand'), `at ${width}px, .site-nav .brand`);
+        for (const footerLink of await page.locator('.site-footer a').all()) {
+          await assertTouchTarget(footerLink, `at ${width}px, footer link`);
+        }
+      }
 
       const sourcePane = await page.getByRole('region', { name: 'source.puml' }).boundingBox();
       const previewPane = page.getByRole('region', { name: 'preview.svg' });
@@ -115,6 +121,10 @@ try {
       assert(await dialect.evaluate((node) => node === document.activeElement),
         'Tab must reach the dialect selector from the source editor');
 
+      if (colorScheme === 'light' && width === 1024) {
+        await assertLightSelectionContrast(page, source);
+      }
+
       if (width === 320 || width === 900 || width === 1024) {
         await checkPageDownloads(page, { source, dialect, preview, render, download, reset, mobile });
       }
@@ -138,9 +148,16 @@ try {
         await diagnostics.getByText(/include failed:/).waitFor();
         assert(await download.isDisabled(), 'an incomplete preview cannot be exported');
         const pill = page.locator('#preview-status .include-pill');
+        assert.equal(await pill.evaluate((node) => node.tagName), 'BUTTON',
+          'include pill must be a native <button>');
+        assert.equal(await pill.getAttribute('aria-expanded'), 'false',
+          'include pill must initialize aria-expanded="false"');
+        await assertTouchTarget(pill, `at ${width}px, .include-pill`);
         await focusWithKeyboard(page, pill);
         await page.keyboard.press('Space');
-        const detail = pill.locator('.include-pill-detail');
+        assert.equal(await pill.getAttribute('aria-expanded'), 'true',
+          'activating include pill must set aria-expanded="true"');
+        const detail = page.locator('#preview-status .include-pill-detail');
         await detail.waitFor();
         const [detailBox, paneBounds] = await Promise.all([detail.boundingBox(), previewPane.boundingBox()]);
         assert(
@@ -152,6 +169,8 @@ try {
         await assertNoOverflow(page, width);
         await page.keyboard.press('Enter');
         await detail.waitFor({ state: 'hidden' });
+        assert.equal(await pill.getAttribute('aria-expanded'), 'false',
+          'collapsing include pill must restore aria-expanded="false"');
         await reset.click();
         await preview.waitFor();
         assert.equal((await source.innerText()).trim(), defaultText.trim());
@@ -274,7 +293,9 @@ async function checkPreviewRecovery(page, { source, preview, render, download, d
   await render.click();
   await diagnostics.waitFor();
   assert(await download.isDisabled(), 'render errors must block downloads');
-  await focusWithKeyboard(page, diagnostics.locator('.diag-loc').first());
+  const diagLoc = diagnostics.locator('.diag-loc').first();
+  await assertTouchTarget(diagLoc, 'mobile .diag-loc');
+  await focusWithKeyboard(page, diagLoc);
   await page.keyboard.press('Enter');
   assert(await source.evaluate((node) => node === document.activeElement),
     'activating a diagnostic location returns focus to the source');
@@ -376,7 +397,8 @@ async function assertViewportBarFits(page, { width, mobile }) {
     assert(box && box.x >= 0 && box.x + box.width <= width,
       `at ${width}px, viewport toolbar button fits in the viewport`);
     if (mobile) {
-      assert(box.height >= 44, `at ${width}px, viewport toolbar button needs a 44px touch target`);
+      assert(box.width >= 43.95 && box.height >= 43.95,
+        `at ${width}px, viewport toolbar button needs a 44px touch target (got ${box.width.toFixed(1)}×${box.height.toFixed(1)})`);
     }
   }
 }
@@ -651,6 +673,40 @@ async function checkWidePreviewViewport(page, {
   );
   await assertNoOverflow(page, width);
 
+  const inertState = await page.evaluate(() => {
+    const isInert = (sel) => {
+      const el = document.querySelector(sel);
+      return Boolean(el && (el.inert || el.closest('[inert]')));
+    };
+    return {
+      inertCount: document.querySelectorAll('[inert]').length,
+      sourceInert: isInert('#source-pane'),
+      navInert: isInert('.site-nav'),
+      footerInert: isInert('.site-footer'),
+      previewInert: isInert('#preview-pane'),
+    };
+  });
+  assert(
+    inertState.inertCount > 0 && inertState.sourceInert && inertState.navInert
+      && inertState.footerInert && !inertState.previewInert,
+    `at ${width}px, expanded preview marks background landmarks inert`,
+  );
+  const visitedInside = new Set();
+  for (let step = 0; step < 15; step += 1) {
+    await page.keyboard.press(useWebKit ? 'Alt+Tab' : 'Tab');
+    const active = await previewPane.evaluate((pane) => {
+      const el = document.activeElement;
+      return {
+        inside: Boolean(el && pane.contains(el)),
+        desc: `${el?.tagName || 'NONE'}#${el?.id || ''}`,
+      };
+    });
+    assert(active.inside,
+      `at ${width}px, expanded Tab step ${step + 1} escaped #preview-pane to ${active.desc}`);
+    visitedInside.add(active.desc);
+  }
+  assert(visitedInside.size >= 2, `at ${width}px, expanded Tab traversal cycles across preview controls`);
+
   await page.keyboard.press('Escape');
   await waitTwoFrames(page);
   assert(await previewPane.evaluate((el) => !el.classList.contains('is-expanded')), 'Escape exits full view');
@@ -658,6 +714,8 @@ async function checkWidePreviewViewport(page, {
   assert.equal((await expandBtn.innerText()).trim(), 'Expand');
   assert(await expandBtn.evaluate((node) => node === document.activeElement),
     'exiting full view via Escape returns focus to #preview-expand-btn');
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[inert]').length), 0,
+    `at ${width}px, exiting full view clears inert from background elements`);
 
   // 9. Mobile return to editing
   if (mobile) {
@@ -666,4 +724,106 @@ async function checkWidePreviewViewport(page, {
       'Source jump link returns focus cleanly to editing');
   }
   await assertNoOverflow(page, width);
+}
+
+async function assertTouchTarget(locator, label) {
+  const box = await locator.boundingBox();
+  assert(
+    box && box.width >= 43.95 && box.height >= 43.95,
+    `${label} needs a >= 44px touch target (got ${box ? `${box.width.toFixed(1)}×${box.height.toFixed(1)}` : 'none'})`,
+  );
+}
+
+async function assertLightSelectionContrast(page, source) {
+  await source.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await waitTwoFrames(page);
+  if ((await page.locator('.cm-selectionBackground').count()) === 0) {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+    await waitTwoFrames(page);
+  }
+  const metrics = await page.evaluate(() => {
+    function parseColor(str) {
+      if (!str || str === 'transparent' || str === 'none') return null;
+      let m = str.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+%?))?\s*\)/i);
+      if (m) {
+        const a = m[4] === undefined ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+        return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+      }
+      m = str.match(/color\(\s*srgb\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+%?))?\s*\)/i);
+      if (m) {
+        const a = m[4] === undefined ? 1 : (m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]));
+        return {
+          r: Math.max(0, Math.min(255, Number(m[1]) * 255)),
+          g: Math.max(0, Math.min(255, Number(m[2]) * 255)),
+          b: Math.max(0, Math.min(255, Number(m[3]) * 255)),
+          a,
+        };
+      }
+      const c = document.createElement('canvas');
+      c.width = 1;
+      c.height = 1;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = str;
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
+    }
+    function composite(fg, bg) {
+      const a = Math.max(0, Math.min(1, fg.a));
+      return {
+        r: fg.r * a + bg.r * (1 - a),
+        g: fg.g * a + bg.g * (1 - a),
+        b: fg.b * a + bg.b * (1 - a),
+        a: 1,
+      };
+    }
+    function effectiveBg(el) {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const bg = parseColor(getComputedStyle(cur).backgroundColor);
+        if (bg && bg.a > 0) layers.push(bg);
+        if (bg && bg.a >= 0.999) break;
+        cur = cur.parentElement;
+      }
+      let out = { r: 255, g: 255, b: 255, a: 1 };
+      const bodyBg = parseColor(getComputedStyle(document.body).backgroundColor);
+      if (bodyBg && bodyBg.a >= 0.999) out = bodyBg;
+      for (let i = layers.length - 1; i >= 0; i -= 1) out = composite(layers[i], out);
+      return out;
+    }
+    function relLum(c) {
+      const lin = (v) => {
+        const s = Math.max(0, Math.min(255, v)) / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    }
+    const selEl = [...document.querySelectorAll('.cm-selectionBackground')].find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const contentEl = document.querySelector('.cm-content');
+    if (!selEl || !contentEl) return { found: false };
+    const bg = effectiveBg(selEl);
+    const fgRaw = parseColor(getComputedStyle(contentEl).color);
+    if (!fgRaw) return { found: false };
+    const fg = composite(fgRaw, bg);
+    const l1 = relLum(fg);
+    const l2 = relLum(bg);
+    const contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    return {
+      found: true,
+      contrast: Number(contrast.toFixed(2)),
+      bgLuminance: Number(l2.toFixed(4)),
+      rawSelBg: getComputedStyle(selEl).backgroundColor,
+    };
+  });
+  assert(metrics.found, 'light theme selection must render visible .cm-selectionBackground');
+  assert(metrics.bgLuminance > 0.45,
+    `light theme CM6 selection background must not be dark (lum=${metrics.bgLuminance}, raw=${metrics.rawSelBg})`);
+  assert(metrics.contrast >= 4.5,
+    `light theme CM6 selection text contrast must be >= 4.5:1 (got ${metrics.contrast}:1, raw=${metrics.rawSelBg})`);
 }
