@@ -6,7 +6,7 @@ use crate::scene::{
     ParticipantBox, StructureLine,
 };
 
-use super::text::group_content_min_size;
+use super::text::{estimate_text_px_width, group_content_min_size};
 
 #[derive(Debug, Clone)]
 pub(super) struct OpenActivation {
@@ -16,13 +16,25 @@ pub(super) struct OpenActivation {
 }
 
 pub(super) fn structure_bounds(
-    centers_by_id: &BTreeMap<String, i32>,
+    bounds_by_id: &BTreeMap<String, (i32, i32)>,
+    label: Option<&str>,
     options: &LayoutOptions,
 ) -> (i32, i32) {
-    let x1 = options.margin;
-    let width = (centers_by_id.len() as i32 * options.participant_spacing)
-        .max(options.participant_width + 64);
-    (x1, x1 + width)
+    let min_left = bounds_by_id
+        .values()
+        .map(|(left, _)| *left)
+        .min()
+        .unwrap_or(options.margin);
+    let max_right = bounds_by_id
+        .values()
+        .map(|(_, right)| *right)
+        .max()
+        .unwrap_or(min_left + options.participant_width);
+    let label_min_width = label
+        .map(|text| estimate_text_px_width(text.trim()) + 24)
+        .unwrap_or(0);
+    let width = (max_right - min_left).max(label_min_width).max(40);
+    (min_left, min_left + width)
 }
 
 pub(super) fn default_center(options: &LayoutOptions) -> i32 {
@@ -295,7 +307,11 @@ pub(super) fn message_x_bounds(
     centers_by_id: &BTreeMap<String, i32>,
     options: &LayoutOptions,
 ) -> (i32, i32) {
-    let default_center = options.margin + options.participant_width / 2;
+    let default_center = centers_by_id
+        .values()
+        .copied()
+        .min()
+        .unwrap_or_else(|| options.margin + options.participant_width / 2);
     let from_center = centers_by_id.get(from).copied().unwrap_or(default_center);
     let to_center = centers_by_id.get(to).copied().unwrap_or(default_center);
     let side_offset = 56;
