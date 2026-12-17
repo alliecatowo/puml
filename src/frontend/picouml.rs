@@ -1,5 +1,5 @@
 use super::{FrontendBuilder, FrontendResult};
-use crate::{Diagnostic, source::Span};
+use crate::{source::Span, Diagnostic};
 
 pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let mut out = FrontendBuilder::new();
