@@ -339,17 +339,196 @@ export function formatZoomPercent(scale) {
  */
 export function shouldIgnoreKeyboardTarget(target) {
   if (!target) return false;
-  const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+  const el = target.nodeType === 3 ? target.parentElement : target;
+  if (!el) return false;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') {
     return true;
   }
-  if (target.isContentEditable) return true;
-  if (typeof target.closest === 'function') {
-    if (target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) {
+  if (el.isContentEditable) return true;
+  if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (ce !== null && ce.toLowerCase() !== 'false') {
+      return true;
+    }
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') {
+      return true;
+    }
+  }
+  if (el.classList?.contains?.('cm-content') || el.classList?.contains?.('cm-editor')) {
+    return true;
+  }
+  if (typeof el.closest === 'function') {
+    if (
+      el.closest(
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"]), .cm-editor, .cm-content',
+      )
+    ) {
       return true;
     }
   }
   return false;
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  'iframe',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+const INERT_SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE']);
+
+function parseTabIndexAttr(el) {
+  const raw = typeof el.getAttribute === 'function' ? el.getAttribute('tabindex') : null;
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) return null;
+  return Number.parseInt(trimmed, 10);
+}
+
+function isNativelyFocusableElement(el) {
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (
+    tag === 'BUTTON' ||
+    tag === 'SELECT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SUMMARY' ||
+    tag === 'IFRAME'
+  ) {
+    return true;
+  }
+  if (tag === 'INPUT') {
+    const type = typeof el.getAttribute === 'function'
+      ? (el.getAttribute('type') || el.type || '')
+      : (el.type || '');
+    return String(type).toLowerCase() !== 'hidden';
+  }
+  if (tag === 'A' || tag === 'AREA') {
+    return (
+      (typeof el.hasAttribute === 'function' && el.hasAttribute('href')) ||
+      (typeof el.getAttribute === 'function' && el.getAttribute('href') !== null)
+    );
+  }
+  if (el.isContentEditable) return true;
+  const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
+  return ce !== null && ce.toLowerCase() !== 'false';
+}
+
+function isFocusableCandidate(el) {
+  if (!el || typeof el.focus !== 'function') return false;
+  const tabIndex = parseTabIndexAttr(el);
+  if (tabIndex !== null) {
+    return tabIndex >= 0;
+  }
+  return isNativelyFocusableElement(el);
+}
+
+function isElementVisibleForFocus(el, root) {
+  if (!isFocusableCandidate(el)) return false;
+  if (el.disabled) return false;
+  if (typeof el.getAttribute === 'function' && el.getAttribute('disabled') !== null) {
+    return false;
+  }
+  if (typeof el.matches === 'function') {
+    try {
+      if (el.matches(':disabled')) return false;
+    } catch {
+      // Ignore selector errors on mock elements.
+    }
+  }
+
+  let node = el;
+  while (node) {
+    if (node.hidden || node.inert) return false;
+    if (typeof node.getAttribute === 'function') {
+      if (node.getAttribute('hidden') !== null || node.getAttribute('inert') !== null) {
+        return false;
+      }
+    }
+    if (node.style) {
+      if (node.style.display === 'none') return false;
+      const vis = node.style.visibility;
+      if (vis === 'hidden' || vis === 'collapse') {
+        if (node === el || el.style?.visibility !== 'visible') return false;
+      }
+    }
+    if (typeof getComputedStyle === 'function') {
+      try {
+        const cs = getComputedStyle(node);
+        if (cs) {
+          if (cs.display === 'none') return false;
+          if (node === el && (cs.visibility === 'hidden' || cs.visibility === 'collapse')) {
+            return false;
+          }
+        }
+      } catch {
+        // Ignore computed style failures on mock or detached nodes.
+      }
+    }
+    if (node === root) break;
+    node = node.parentElement ?? (node.parentNode && node.parentNode !== node ? node.parentNode : null);
+  }
+  return true;
+}
+
+function collectTreeCandidates(node, out) {
+  if (!node || !node.children) return;
+  for (const child of node.children) {
+    if (!child) continue;
+    if (isFocusableCandidate(child)) {
+      out.push(child);
+    }
+    collectTreeCandidates(child, out);
+  }
+}
+
+/**
+ * Return visible, non-disabled, non-inert focusable elements inside `root` in
+ * sequential keyboard Tab order.
+ */
+export function getFocusableElements(root, fallbackControls = []) {
+  if (!root) return [];
+  let candidates;
+  if (typeof root.querySelectorAll === 'function') {
+    candidates = Array.from(root.querySelectorAll(FOCUSABLE_SELECTOR));
+  } else if (root.children && root.children.length > 0) {
+    candidates = [];
+    collectTreeCandidates(root, candidates);
+  } else {
+    candidates = [];
+    const seen = new Set();
+    for (const ctrl of fallbackControls) {
+      if (ctrl && !seen.has(ctrl)) {
+        seen.add(ctrl);
+        candidates.push(ctrl);
+      }
+    }
+  }
+
+  const visible = candidates.filter((el) => isElementVisibleForFocus(el, root));
+  if (visible.length <= 1) return visible;
+
+  const positive = [];
+  const normal = [];
+  for (const el of visible) {
+    const ti = parseTabIndexAttr(el);
+    if (ti !== null && ti > 0) {
+      positive.push({ el, ti });
+    } else {
+      normal.push(el);
+    }
+  }
+  if (positive.length === 0) return normal;
+  positive.sort((a, b) => a.ti - b.ti);
+  return [...positive.map((item) => item.el), ...normal];
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +709,10 @@ export class PreviewViewportController {
     this.scrollRaf = 0;
     this.dragState = null;
     this.pinchState = null;
+    this._expandedModalState = null;
+    this._onPaneKeyDown = null;
+    this._onDocumentKeyDown = null;
+    this._onDocumentFocusIn = null;
 
     this._bindEvents();
     this.updateControls();
@@ -544,6 +727,13 @@ export class PreviewViewportController {
 
   requestReframe() {
     this.pendingReframe = true;
+    this.hasUserPanned = false;
+    this.savedState = {
+      mode: 'auto',
+      scale: 1.0,
+      scrollLeft: 0,
+      scrollTop: 0,
+    };
   }
 
   isExpanded() {
@@ -570,7 +760,6 @@ export class PreviewViewportController {
     const shouldReframe = typeof reframe === 'boolean'
       ? reframe
       : (this.pendingReframe || !this.hasMountedOnce);
-    this.pendingReframe = false;
 
     this._cancelGestures();
 
@@ -588,6 +777,10 @@ export class PreviewViewportController {
         this.stage = null;
         this.svg = null;
         this.svgMetrics = null;
+        this.host.scrollLeft = 0;
+        this.host.scrollTop = 0;
+        this.expectedScrollLeft = 0;
+        this.expectedScrollTop = 0;
         this._applyScrollCueAttributes({
           left: false,
           right: false,
@@ -597,6 +790,10 @@ export class PreviewViewportController {
         });
         this.updateControls();
         return false;
+      }
+
+      if (shouldReframe) {
+        this.pendingReframe = false;
       }
 
       const metrics = parseIntrinsicSvgSize(svg);
@@ -616,7 +813,15 @@ export class PreviewViewportController {
         this.scale = 1.0;
         this.stage.style.width = '';
         this.stage.style.height = '';
+        if (shouldReframe) {
+          this.mode = 'auto';
+          this.hasUserPanned = false;
+          this._setScroll(0, 0);
+        } else {
+          this._setScroll(this.savedState.scrollLeft, this.savedState.scrollTop);
+        }
         this.hasMountedOnce = true;
+        this._captureSavedState();
         this.updateControls();
         this.updateScrollCues();
         return true;
@@ -792,21 +997,35 @@ export class PreviewViewportController {
     }
   }
 
-  setExpanded(next, { restoreFocus = false } = {}) {
+  setExpanded(next, { restoreFocus = !Boolean(next) } = {}) {
     const target = Boolean(next);
     if (target === this.expanded) return;
 
     const anchor = this.hasSvg ? this._captureViewportCenterAnchor() : null;
     this.expanded = target;
-    this.pane.classList.toggle('is-expanded', this.expanded);
-    document.body.classList.toggle('has-expanded-preview', this.expanded);
-    this.updateControls();
 
-    if (this.hasSvg) {
-      this._handleResize(anchor);
-    }
-    if (!this.expanded && restoreFocus && this.expandBtn) {
-      this.expandBtn.focus();
+    if (this.expanded) {
+      this.pane.classList.toggle('is-expanded', true);
+      document.body.classList.toggle('has-expanded-preview', true);
+      this._applyExpandedModalState();
+      this.updateControls();
+
+      if (this.hasSvg) {
+        this._handleResize(anchor);
+      }
+      this._ensureFocusInExpandedPane();
+    } else {
+      this._restoreExpandedModalState();
+      this.pane.classList.toggle('is-expanded', false);
+      document.body.classList.toggle('has-expanded-preview', false);
+      this.updateControls();
+
+      if (this.hasSvg) {
+        this._handleResize(anchor);
+      }
+      if (restoreFocus && this.expandBtn) {
+        this.expandBtn.focus();
+      }
     }
   }
 
@@ -875,6 +1094,7 @@ export class PreviewViewportController {
   }
 
   destroy() {
+    const wasExpanded = this.expanded;
     this._cancelGestures();
     if (this.scrollRaf) {
       cancelAnimationFrame(this.scrollRaf);
@@ -884,15 +1104,189 @@ export class PreviewViewportController {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
     }
+    if (this._onPaneKeyDown) {
+      this.pane.removeEventListener('keydown', this._onPaneKeyDown);
+      this._onPaneKeyDown = null;
+    }
     if (this._onDocumentKeyDown) {
       document.removeEventListener('keydown', this._onDocumentKeyDown);
+      this._onDocumentKeyDown = null;
     }
-    document.body.classList.remove('has-expanded-preview');
+    if (this._onDocumentFocusIn) {
+      document.removeEventListener('focusin', this._onDocumentFocusIn);
+      this._onDocumentFocusIn = null;
+    }
+    this.expanded = false;
+    this._restoreExpandedModalState();
+    this.pane.classList.remove('is-expanded');
+    document.body?.classList?.remove('has-expanded-preview');
+    if (wasExpanded) {
+      this.updateControls();
+      this.expandBtn?.focus();
+    }
   }
 
   // -------------------------------------------------------------------------
   // Internal helpers
   // -------------------------------------------------------------------------
+
+  _applyExpandedModalState() {
+    if (this._expandedModalState) return;
+    const prevRole = typeof this.pane.getAttribute === 'function'
+      ? this.pane.getAttribute('role')
+      : null;
+    const prevAriaModal = typeof this.pane.getAttribute === 'function'
+      ? this.pane.getAttribute('aria-modal')
+      : null;
+
+    const outsideSiblings = [];
+    const bodyEl = typeof document !== 'undefined' ? document.body : null;
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    let current = this.pane;
+    while (current && current !== bodyEl && current !== docEl) {
+      const parent = current.parentElement ?? (
+        current.parentNode && current.parentNode !== document && current.parentNode !== current
+          ? current.parentNode
+          : null
+      );
+      if (!parent) break;
+      const children = parent.children ? Array.from(parent.children) : [];
+      for (const sibling of children) {
+        if (!sibling || sibling === current) continue;
+        const tag = typeof sibling.tagName === 'string' ? sibling.tagName.toUpperCase() : '';
+        if (INERT_SKIP_TAGS.has(tag)) continue;
+        const prevInert = Boolean(sibling.inert);
+        const prevInertAttr = typeof sibling.getAttribute === 'function'
+          ? sibling.getAttribute('inert')
+          : null;
+        const hadInertAttr = typeof sibling.hasAttribute === 'function'
+          ? sibling.hasAttribute('inert')
+          : prevInertAttr !== null;
+        const prevAriaHidden = typeof sibling.getAttribute === 'function'
+          ? sibling.getAttribute('aria-hidden')
+          : null;
+        outsideSiblings.push({
+          el: sibling,
+          prevInert,
+          hadInertAttr,
+          prevInertAttr,
+          prevAriaHidden,
+        });
+        sibling.inert = true;
+        if (typeof sibling.setAttribute === 'function') {
+          sibling.setAttribute('aria-hidden', 'true');
+        }
+      }
+      current = parent;
+    }
+
+    this._expandedModalState = {
+      prevRole,
+      prevAriaModal,
+      outsideSiblings,
+    };
+
+    if (typeof this.pane.setAttribute === 'function') {
+      this.pane.setAttribute('role', 'dialog');
+      this.pane.setAttribute('aria-modal', 'true');
+    }
+  }
+
+  _restoreExpandedModalState() {
+    const saved = this._expandedModalState;
+    if (!saved) return;
+    this._expandedModalState = null;
+
+    if (saved.prevRole === null) {
+      this.pane.removeAttribute?.('role');
+    } else {
+      this.pane.setAttribute?.('role', saved.prevRole);
+    }
+    if (saved.prevAriaModal === null) {
+      this.pane.removeAttribute?.('aria-modal');
+    } else {
+      this.pane.setAttribute?.('aria-modal', saved.prevAriaModal);
+    }
+
+    for (const record of saved.outsideSiblings) {
+      const { el, prevInert, hadInertAttr, prevInertAttr, prevAriaHidden } = record;
+      el.inert = prevInert;
+      if (hadInertAttr) {
+        if (prevInertAttr !== null) {
+          el.setAttribute?.('inert', prevInertAttr);
+        }
+      } else if (!prevInert) {
+        el.removeAttribute?.('inert');
+      }
+      if (prevAriaHidden === null) {
+        el.removeAttribute?.('aria-hidden');
+      } else {
+        el.setAttribute?.('aria-hidden', prevAriaHidden);
+      }
+    }
+  }
+
+  _getFocusableElementsInPane() {
+    return getFocusableElements(this.pane, [
+      this.zoomOutBtn,
+      this.zoomInBtn,
+      this.fitBtn,
+      this.actualBtn,
+      this.resetBtn,
+      this.expandBtn,
+      this.host,
+    ]);
+  }
+
+  _ensureFocusInExpandedPane() {
+    const focusables = this._getFocusableElementsInPane();
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (active && focusables.includes(active)) {
+      return;
+    }
+    if (this.expandBtn && focusables.includes(this.expandBtn)) {
+      this.expandBtn.focus({ preventScroll: true });
+      return;
+    }
+    if (focusables.length > 0) {
+      focusables[0].focus({ preventScroll: true });
+      return;
+    }
+    if (this.expandBtn && typeof this.expandBtn.focus === 'function') {
+      this.expandBtn.focus({ preventScroll: true });
+      return;
+    }
+    this.pane.focus?.({ preventScroll: true });
+  }
+
+  _handleExpandedTab(e) {
+    if (!this.expanded || e.key !== 'Tab' || e.defaultPrevented) return false;
+    if (e.ctrlKey || e.metaKey) return false;
+
+    const focusables = this._getFocusableElementsInPane();
+    e.preventDefault();
+    if (focusables.length === 0) {
+      this.pane.focus?.({ preventScroll: true });
+      return true;
+    }
+
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const current = (active && this.pane.contains(active))
+      ? active
+      : (e.target && this.pane.contains(e.target) ? e.target : null);
+    const idx = current ? focusables.indexOf(current) : -1;
+
+    let nextTarget;
+    if (idx === -1) {
+      nextTarget = e.shiftKey ? focusables[focusables.length - 1] : focusables[0];
+    } else if (e.shiftKey) {
+      nextTarget = focusables[(idx - 1 + focusables.length) % focusables.length];
+    } else {
+      nextTarget = focusables[(idx + 1) % focusables.length];
+    }
+    nextTarget.focus();
+    return true;
+  }
 
   _getAvailableBox() {
     const style = getComputedStyle(this.host);
@@ -1116,7 +1510,9 @@ export class PreviewViewportController {
       }
       this.expectedScrollLeft = this.host.scrollLeft;
       this.expectedScrollTop = this.host.scrollTop;
-      this._captureSavedState();
+      if (!this.pendingReframe) {
+        this._captureSavedState();
+      }
       if (!this.scrollRaf) {
         this.scrollRaf = requestAnimationFrame(() => {
           this.scrollRaf = 0;
@@ -1291,7 +1687,10 @@ export class PreviewViewportController {
     this.host.addEventListener('touchcancel', endPinch, { passive: true });
 
     // Keyboard shortcuts scoped strictly to #preview-pane
-    this.pane.addEventListener('keydown', (e) => {
+    this._onPaneKeyDown = (e) => {
+      if (e.isComposing) return;
+      if (this._handleExpandedTab(e)) return;
+      if (e.defaultPrevented) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (shouldIgnoreKeyboardTarget(e.target)) return;
 
@@ -1356,15 +1755,31 @@ export class PreviewViewportController {
         e.preventDefault();
         this.resetView();
       }
-    });
+    };
+    this.pane.addEventListener('keydown', this._onPaneKeyDown);
 
-    // Global Escape exits expanded full-view even if focus is outside #preview-pane
+    // Document-level modal Escape and Tab containment while expanded
     this._onDocumentKeyDown = (e) => {
-      if (e.key === 'Escape' && this.expanded && !e.defaultPrevented) {
+      if (!this.expanded || e.isComposing || e.defaultPrevented) return;
+      if (this._handleExpandedTab(e)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (shouldIgnoreKeyboardTarget(e.target)) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
         this.setExpanded(false, { restoreFocus: true });
       }
     };
     document.addEventListener('keydown', this._onDocumentKeyDown);
+
+    // Defensive focus containment if focus somehow moves outside #preview-pane while expanded
+    this._onDocumentFocusIn = (e) => {
+      if (!this.expanded) return;
+      const target = e.target;
+      if (!target || target === document || target === this.pane || this.pane.contains(target)) {
+        return;
+      }
+      this._ensureFocusInExpandedPane();
+    };
+    document.addEventListener('focusin', this._onDocumentFocusIn);
   }
 }
