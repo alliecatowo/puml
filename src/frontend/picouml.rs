@@ -1,11 +1,12 @@
 use super::{FrontendBuilder, FrontendResult};
-use crate::{source::Span, Diagnostic};
+use crate::{Diagnostic, source::Span};
 
 pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let mut out = FrontendBuilder::new();
     let mut saw_picouml_markers = false;
     let mut saw_uml_markers = false;
     let mut in_group_block = false;
+    let mut in_note_block = false;
     let mut block_comment = BlockCommentState::default();
     let mut offset = 0usize;
 
@@ -32,6 +33,20 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
             || matches_prefixed_uml_marker(trimmed, "@enduml")
         {
             saw_uml_markers = true;
+        }
+
+        // Multiline note bodies are literal text; never translate arrows inside.
+        if in_note_block {
+            if ends_note_block(trimmed) {
+                in_note_block = false;
+            }
+            out.push_line(line, span);
+            continue;
+        }
+        if starts_note_block(trimmed) {
+            in_note_block = true;
+            out.push_line(line, span);
+            continue;
         }
 
         // Translate PicoUML-specific constructs.
@@ -144,6 +159,68 @@ fn adapt_picouml_line(line: &str, in_group_block: &mut bool) -> Option<String> {
     None
 }
 
+/// Find a shorthand arrow only in the part of the line before the label colon,
+/// so arrow-like text in labels, notes and titles is preserved.
+fn find_arrow_before_label(line: &str, arrow: &str) -> Option<usize> {
+    let head_end = find_label_colon(line).unwrap_or(line.len());
+    line[..head_end].find(arrow)
+}
+
+/// Index of the first `:` that is not inside a double-quoted name.
+fn find_label_colon(s: &str) -> Option<usize> {
+    let mut in_quote = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            ':' if !in_quote => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `rest` into (endpoint, optional label) at the first unquoted `:`.
+fn split_label(rest: &str) -> (&str, Option<&str>) {
+    match find_label_colon(rest) {
+        Some(i) => (rest[..i].trim(), Some(rest[i + 1..].trim())),
+        None => (rest.trim(), None),
+    }
+}
+
+/// A participant endpoint is a single plain token or a fully quoted name.
+fn is_endpoint(s: &str) -> bool {
+    if let Some(inner) = s.strip_prefix('"') {
+        return !inner.is_empty()
+            && inner.ends_with('"')
+            && !inner[..inner.len() - 1].contains('"');
+    }
+    !s.contains(char::is_whitespace) && !s.contains('"') && !s.contains("->") && !s.contains("<-")
+}
+
+/// True for a note header that opens a multiline body (no inline `:` text).
+fn starts_note_block(trimmed: &str) -> bool {
+    if find_label_colon(trimmed).is_some() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    matches!(words.next(), Some("note" | "hnote" | "rnote"))
+        && matches!(
+            words.next(),
+            Some("left" | "right" | "over" | "top" | "bottom")
+        )
+}
+
+fn ends_note_block(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("end"), Some("note" | "hnote" | "rnote"), None) => true,
+        (Some("endnote" | "endhnote" | "endrnote"), None, None) => true,
+        _ => false,
+    }
+}
+
 /// Convert PicoUML custom arrow syntax to PlantUML with stereotype suffix.
 fn adapt_picouml_arrow(
     line: &str,
@@ -152,25 +229,19 @@ fn adapt_picouml_arrow(
     stereotype: &str,
 ) -> Option<String> {
     // We require ` : ` to distinguish an arrow with label.  The arrow may appear with or without label.
-    let arrow_idx = line.find(pico_arrow)?;
+    let arrow_idx = find_arrow_before_label(line, pico_arrow)?;
     let before = &line[..arrow_idx];
     let after = &line[arrow_idx + pico_arrow.len()..];
 
-    // Make sure this isn't already handled by the base `->` path.
-    // The PicoUML arrows are `=>` and `~>` — never appear as vanilla PlantUML.
     // Validate rough arrow-line shape: `A => B` or `A => B : msg`
     let from = before.trim();
-    if from.is_empty() {
+    if from.is_empty() || !is_endpoint(from) {
         return None;
     }
 
-    let (to, label) = if let Some((to_part, msg)) = after.split_once(':') {
-        (to_part.trim(), Some(msg.trim()))
-    } else {
-        (after.trim(), None)
-    };
+    let (to, label) = split_label(after);
 
-    if to.is_empty() {
+    if to.is_empty() || !is_endpoint(to) {
         return None;
     }
 
@@ -188,20 +259,16 @@ fn adapt_picouml_reverse_arrow(
     plantuml_arrow: &str,
     stereotype: &str,
 ) -> Option<String> {
-    let arrow_idx = line.find(pico_arrow)?;
+    let arrow_idx = find_arrow_before_label(line, pico_arrow)?;
     let before = &line[..arrow_idx];
     let after = &line[arrow_idx + pico_arrow.len()..];
     let to = before.trim();
-    if to.is_empty() {
+    if to.is_empty() || !is_endpoint(to) {
         return None;
     }
 
-    let (from, label) = if let Some((from_part, msg)) = after.split_once(':') {
-        (from_part.trim(), Some(msg.trim()))
-    } else {
-        (after.trim(), None)
-    };
-    if from.is_empty() {
+    let (from, label) = split_label(after);
+    if from.is_empty() || !is_endpoint(from) {
         return None;
     }
 
@@ -319,4 +386,72 @@ fn matches_prefixed_uml_marker(line: &str, marker: &str) -> bool {
     }
     let rest = &line[marker_len..];
     rest.is_empty() || rest.starts_with(char::is_whitespace)
+}
+
+#[cfg(test)]
+mod arrow_label_tests {
+    use super::{adapt, adapt_picouml_line};
+
+    fn line(l: &str) -> Option<String> {
+        adapt_picouml_line(l, &mut false)
+    }
+
+    #[test]
+    fn preserves_arrow_text_in_labels_notes_and_titles() {
+        assert_eq!(line("A -> B : x => y"), None);
+        assert_eq!(line("A -> B : x <= y"), None);
+        assert_eq!(line("A -> B : x ~> y"), None);
+        assert_eq!(line("A -> B : x <~ y"), None);
+        assert_eq!(line("note left of A : a => b"), None);
+        assert_eq!(line("title a => b"), None);
+        assert_eq!(line("title a <= b"), None);
+        let note = line("note over A,B : a <= b").expect("note adapted");
+        assert!(note.contains("a <= b"), "{note}");
+    }
+
+    #[test]
+    fn translates_shorthand_and_keeps_arrow_like_label() {
+        assert_eq!(
+            line("A => B : x => y"),
+            Some("A -> B : x => y <<sync>>".into())
+        );
+        assert_eq!(
+            line("A <= B : x <= y"),
+            Some("B -> A : x <= y <<sync>>".into())
+        );
+        assert_eq!(
+            line("A ~> B : x ~> y"),
+            Some("A -> B : x ~> y <<async>>".into())
+        );
+        assert_eq!(
+            line("A <~ B : x <~ y"),
+            Some("B -> A : x <~ y <<async>>".into())
+        );
+        assert_eq!(line("A => B"), Some("A -> B : <<sync>>".into()));
+        assert_eq!(line("A ~> B"), Some("A -> B : <<async>>".into()));
+    }
+
+    #[test]
+    fn handles_quoted_endpoints() {
+        assert_eq!(
+            line("\"Web Server\" => DB : q"),
+            Some("\"Web Server\" -> DB : q <<sync>>".into())
+        );
+        assert_eq!(
+            line("\"A:B\" => C : x => y"),
+            Some("\"A:B\" -> C : x => y <<sync>>".into())
+        );
+        assert_eq!(line("\" => B"), None);
+    }
+
+    #[test]
+    fn multiline_note_body_is_literal() {
+        let src =
+            "@startpicouml\nnote left of A\na => b\nc <= d\nend note\nA => B : ok\n@endpicouml\n";
+        let out = adapt(src).expect("adapt");
+        let text = out.source;
+        assert!(text.contains("a => b"), "{text}");
+        assert!(text.contains("c <= d"), "{text}");
+        assert!(text.contains("A -> B : ok <<sync>>"), "{text}");
+    }
 }
