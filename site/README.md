@@ -53,3 +53,14 @@ npm run test:studio
 
 Pass a different site URL after `--` to test a preview build, for example
 `npm run test:studio -- http://127.0.0.1:1111/puml/`.
+
+To check WebKit, run `npx playwright install webkit` followed by
+`PUML_BROWSER=webkit npm run test:studio`. The suite opens one headless browser
+and checks each viewport in a fresh context. It uses a private in-page clipboard
+and synthetic delayed or failed responses. Downloads are read back from disk.
+
+Studio can render without browser storage, but edits then last only for the
+current page. A pending or incomplete preview disables both Download SVG and
+the keyboard save shortcut. After correcting an error, wait for the updated
+preview before saving. If several examples are requested, the most recent
+selection wins. Reset restores the last example that loaded successfully.

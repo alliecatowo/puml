@@ -645,7 +645,11 @@ blockquote {
 .pane-controls select {
   text-overflow: ellipsis;
 }
-.pane-controls button:hover {
+.pane-controls button:disabled {
+  opacity: 0.64;
+  cursor: not-allowed;
+}
+.pane-controls button:enabled:hover {
   border-color: var(--accent);
 }
 #render-btn {

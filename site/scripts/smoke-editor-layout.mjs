@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { readFile } from 'node:fs/promises';
+import { chromium, webkit } from 'playwright';
 
 const base = new URL(process.argv[2] || 'http://127.0.0.1:1111/');
 if (!base.pathname.endsWith('/')) base.pathname += '/';
 
-const browser = await chromium.launch({
-  executablePath: process.env.PUML_CHROMIUM_EXECUTABLE,
-});
+const browser = process.env.PUML_BROWSER === 'webkit'
+  ? await webkit.launch()
+  : await chromium.launch({ executablePath: process.env.PUML_CHROMIUM_EXECUTABLE });
 const viewports = [
   { width: 320, height: 740, mobile: true, colorScheme: 'dark' },
   { width: 390, height: 844, mobile: true, colorScheme: 'dark' },
@@ -21,10 +22,17 @@ try {
       isMobile: mobile,
       hasTouch: mobile,
       colorScheme,
-      permissions: ['clipboard-read', 'clipboard-write'],
     });
     try {
       const page = await context.newPage();
+      // Exercise Copy without changing the host clipboard.
+      await page.addInitScript(() => {
+        let clipboard = '';
+        Object.defineProperty(navigator, 'clipboard', { value: {
+          async writeText(text) { clipboard = text; },
+          async readText() { return clipboard; },
+        } });
+      });
       page.setDefaultTimeout(15_000);
       await page.goto(base.toString());
       await assertNoOverflow(page, width);
@@ -94,17 +102,37 @@ try {
         await source.fill(defaultText.replace('@startuml', `@startuml\n!include ${missingInclude}`));
         await render.click();
         await diagnostics.getByText(/include failed:/).waitFor();
+        assert(await download.isDisabled(), 'an incomplete preview cannot be exported');
         await reset.click();
         await preview.waitFor();
         assert.equal((await source.innerText()).trim(), defaultText.trim());
         assert.equal(await diagnostics.boundingBox(), null);
 
+        await checkPreviewRecovery(page, { source, preview, render, download, diagnostics, example });
+        const delayedExample = new URL('examples/sequence/02_participants.puml', base).href;
+        let finishExample;
+        const hold = new Promise((resolve) => { finishExample = resolve; });
+        await page.route(delayedExample, async (route) => {
+          await hold;
+          await route.fulfill({ body: '@startuml\nAlice -> Bob: superseded\n@enduml' });
+        });
+        const loading = page.waitForRequest(delayedExample);
+        const finished = page.waitForEvent('requestfinished', (request) => request.url() === delayedExample);
+        await example.selectOption('sequence/02_participants');
+        await loading;
         await example.selectOption('sequence/01_basic');
         await page.getByRole('status').filter({ hasText: /^Loaded / }).waitFor();
-        await preview.waitFor();
+        await preview.filter({ hasText: 'Hi there' }).waitFor();
+        finishExample();
+        await finished;
+        await source.fill('@startuml\nAlice -> Bob: changed\n@enduml');
+        await reset.click();
+        assert.equal(await example.inputValue(), 'sequence/01_basic');
+        assert.match(await source.innerText(), /Hi there/);
         const [svg] = await Promise.all([page.waitForEvent('download'), download.click()]);
         assert.equal(svg.suggestedFilename(), 'diagram.svg');
         assert.equal(await svg.failure(), null);
+        assert.match(await readFile(await svg.path(), 'utf8'), /Hi there/);
       }
       console.log(`Studio layout and keyboard smoke passed at ${width} × ${height}`);
     } finally {
@@ -118,4 +146,65 @@ try {
 async function assertNoOverflow(page, width) {
   const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth);
   assert.equal(pageWidth, width, `document width must fit the ${width}px viewport`);
+}
+
+async function checkPreviewRecovery(page, { source, preview, render, download, diagnostics, example }) {
+  const slow = new URL('examples/delayed.puml', base).href;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await page.route(slow, async (route) => {
+    await gate;
+    await route.fulfill({ body: 'Alice -> Bob: obsolete' });
+  });
+  const started = page.waitForRequest(slow);
+  const finished = page.waitForEvent('requestfinished', (request) => request.url() === slow);
+  await source.fill(`@startuml\n!include ${slow}\n@enduml`);
+  await render.click();
+  await started;
+  assert(await download.isDisabled(), 'pending includes must block stale exports');
+  const downloads = [];
+  page.on('download', (file) => downloads.push(file));
+  await source.focus();
+  await page.keyboard.press('ControlOrMeta+s');
+  await source.fill('@startuml\nAlice -> Bob: latest\n@enduml');
+  await render.click();
+  await preview.filter({ hasText: 'latest' }).waitFor();
+  release();
+  await finished;
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.match(await preview.textContent(), /latest/);
+  assert.equal(downloads.length, 0, 'keyboard save must also reject stale content');
+  await source.focus();
+  const [saved] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('ControlOrMeta+s')]);
+  const svg = await readFile(await saved.path(), 'utf8');
+  assert.match(svg, /latest/);
+  assert.doesNotMatch(svg, /obsolete/);
+
+  await source.fill('@startuml\n!!!invalid syntax!!!\n@enduml');
+  await render.click();
+  await diagnostics.waitFor();
+  assert(await download.isDisabled(), 'render errors must block downloads');
+  await source.fill('@startuml\nAlice -> Bob: recovered\n@enduml');
+  await preview.filter({ hasText: 'recovered' }).waitFor();
+  assert(await download.isEnabled());
+  assert(await diagnostics.isHidden());
+
+  const failed = new URL('examples/sequence/01_basic.puml', base).href;
+  await page.route(failed, (route) => route.fulfill({ status: 404 }));
+  await example.selectOption('sequence/01_basic');
+  await page.getByRole('status').filter({ hasText: /Failed to load/ }).waitFor();
+  assert.equal(await example.inputValue(), '');
+  assert.match(await source.innerText(), /recovered/);
+  await page.unroute(failed);
+
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Denied', 'SecurityError'); },
+    });
+  });
+  await page.reload();
+  await source.waitFor();
+  await preview.waitFor();
+  await source.fill('@startuml\nAlice -> Bob: volatile\n@enduml');
+  await preview.filter({ hasText: 'volatile' }).waitFor();
 }
