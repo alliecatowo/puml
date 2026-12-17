@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the timing gate builds an exact pinned reference
 
       - name: Free disk space on runner
         shell: bash
@@ -81,6 +83,8 @@ jobs:
           fi
 
       - name: Full gate
+        env:
+          PUML_BENCH_OUTPUT_DIR: ${{ runner.temp }}/benchmarks
         run: ./scripts/check-all.sh
 
       - name: wasm check
@@ -108,7 +112,15 @@ jobs:
           fi
 
       - name: docs examples drift gate
-        run: python3 ./scripts/render_check.py --quiet --fail-on-doc-drift --output docs/benchmarks/render_check_latest.json
+        run: python3 ./scripts/render_check.py --quiet --fail-on-doc-drift --output "$RUNNER_TEMP/benchmarks/render_check_latest.json"
+
+      - name: Include historical data with this run’s measurements
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/benchmarks/latest_reference.json" ]]; then
+            cp docs/benchmarks/baseline_{full,quick}.json "$RUNNER_TEMP/benchmarks/"
+          fi
 
       - name: Upload benchmark artifacts
         if: always()
@@ -118,14 +130,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           path: |
-            docs/benchmarks/latest.md
-            docs/benchmarks/latest.csv
-            docs/benchmarks/latest.json
-            docs/benchmarks/latest_trend.md
-            docs/benchmarks/latest_trend.json
-            docs/benchmarks/render_check_latest.json
-            docs/benchmarks/baseline_full.json
-            docs/benchmarks/baseline_quick.json
+            ${{ runner.temp }}/benchmarks/latest.md
+            ${{ runner.temp }}/benchmarks/latest.csv
+            ${{ runner.temp }}/benchmarks/latest.json
+            ${{ runner.temp }}/benchmarks/latest_reference.json
+            ${{ runner.temp }}/benchmarks/latest_trend.md
+            ${{ runner.temp }}/benchmarks/latest_trend.json
+            ${{ runner.temp }}/benchmarks/render_check_latest.json
+            ${{ runner.temp }}/benchmarks/baseline_full.json
+            ${{ runner.temp }}/benchmarks/baseline_quick.json
 
       - name: Upload render check report (persistent)
         if: always()
@@ -135,6 +148,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           path: |
-            docs/benchmarks/render_check_latest.json
-            docs/benchmarks/latest_trend.json
-            docs/benchmarks/latest_trend.md
+            ${{ runner.temp }}/benchmarks/render_check_latest.json
+            ${{ runner.temp }}/benchmarks/latest_trend.json
+            ${{ runner.temp }}/benchmarks/latest_trend.md
