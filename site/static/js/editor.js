@@ -267,6 +267,7 @@ async function init() {
   });
 
   document.getElementById('render-btn').addEventListener('click', render);
+  document.getElementById('page-picker').addEventListener('change', showCurrentPage);
   document.getElementById('download-btn').addEventListener('click', downloadSvg);
   const frontendPicker = document.getElementById('frontend-picker');
   if (frontendPicker) {
@@ -332,6 +333,7 @@ let previewRevision = 0;
 function invalidatePreview() {
   clearTimeout(renderTimer);
   document.getElementById('download-btn').disabled = true;
+  document.getElementById('page-picker').disabled = true;
   document.getElementById('preview-host').setAttribute('aria-busy', 'true');
   return ++previewRevision;
 }
@@ -365,6 +367,7 @@ async function openExampleById(id) {
     const text = await res.text();
     if (revision !== exampleRevision) return;
     currentExampleId = id;
+    document.getElementById('page-picker').selectedIndex = 0;
     // Record source so Reset can restore the example (bug 2).
     currentExampleSource = text;
     setSource(text);
@@ -419,7 +422,7 @@ async function render() {
   const includeDiags = includeErrors.map((msg) => ({ severity: 'warn', message: msg }));
 
   if (result.ok) {
-    previewHost.innerHTML = result.svgs.join('\n');
+    setPreviewPages(result.svgs);
     const pages = result.svgs.length;
     let statusMsg = pages > 1 ? `Rendered ${pages} pages.` : 'Rendered.';
     if (includeCount > 0) {
@@ -435,6 +438,7 @@ async function render() {
     // Show the include-count pill when at least one include resolved.
     showIncludePill(includeCount, includeErrors);
   } else {
+    setPreviewPages([]);
     const diag = result.diagnostics?.[0];
     // If the WASM still sees an E_INCLUDE_NOT_SUPPORTED_WASM it means the JS
     // pre-processor couldn't resolve the include (e.g. non-URL relative path
@@ -467,6 +471,30 @@ async function render() {
   }
 }
 
+// Keep a single SVG in the DOM. Pages can reuse IDs for markers and filters.
+let previewPages = [];
+
+function setPreviewPages(pages) {
+  const picker = document.getElementById('page-picker');
+  const previous = picker.selectedIndex;
+  previewPages = pages;
+  picker.hidden = pages.length < 2;
+  picker.disabled = picker.hidden;
+  picker.replaceChildren(...pages.map((_, index) =>
+    new Option(`Page ${index + 1} of ${pages.length}`, String(index + 1))));
+  if (pages.length) {
+    picker.selectedIndex = Math.max(0, Math.min(previous, pages.length - 1));
+    showCurrentPage();
+  }
+}
+
+function showCurrentPage() {
+  const index = document.getElementById('page-picker').selectedIndex;
+  const host = document.getElementById('preview-host');
+  host.innerHTML = previewPages[index];
+  host.scrollTo(0, 0);
+}
+
 function downloadSvg() {
   // The editor's keyboard shortcut also reaches this handler.
   if (document.getElementById('download-btn').disabled) return;
@@ -480,7 +508,8 @@ function downloadSvg() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'diagram.svg';
+  const page = document.getElementById('page-picker').value;
+  a.download = previewPages.length > 1 ? `diagram-${page}.svg` : 'diagram.svg';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

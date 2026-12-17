@@ -91,6 +91,10 @@ try {
       assert(await dialect.evaluate((node) => node === document.activeElement),
         'Tab must reach the dialect selector from the source editor');
 
+      if (width === 320 || width === 1024) {
+        await checkPageDownloads(page, { source, dialect, preview, render, download, reset, mobile });
+      }
+
       if (width === 390) {
         const defaultText = await source.innerText();
         await copy.click();
@@ -207,4 +211,35 @@ async function checkPreviewRecovery(page, { source, preview, render, download, d
   await preview.waitFor();
   await source.fill('@startuml\nAlice -> Bob: volatile\n@enduml');
   await preview.filter({ hasText: 'volatile' }).waitFor();
+}
+
+async function checkPageDownloads(page, { source, dialect, preview, render, download, reset, mobile }) {
+  const picker = page.getByRole('combobox', { name: 'Preview page' });
+  await dialect.selectOption('plantuml');
+  if (mobile) {
+    const box = await dialect.boundingBox();
+    assert(box.width >= 125, 'the selected dialect must be readable');
+  }
+  await source.fill('@startuml\nAlice -> Bob: page-one\nnewpage\nAlice -> Bob: page-two\n@enduml');
+  await render.click();
+  await picker.waitFor();
+  assert.equal(await picker.inputValue(), '1');
+  if (mobile) assert((await picker.boundingBox()).height >= 44);
+  await picker.selectOption({ label: 'Page 2 of 2' });
+  await preview.filter({ hasText: 'page-two' }).waitFor();
+  assert.equal(await page.locator('#preview-host > svg').count(), 1);
+  const [second] = await Promise.all([page.waitForEvent('download'), mobile ? download.tap() : download.click()]);
+  assert.equal(second.suggestedFilename(), 'diagram-2.svg');
+  const svg = await readFile(await second.path(), 'utf8');
+  assert.match(svg, /page-two/);
+  assert.doesNotMatch(svg, /page-one/);
+  await picker.selectOption('1');
+  await source.focus();
+  const [first] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('ControlOrMeta+s')]);
+  assert.equal(first.suggestedFilename(), 'diagram-1.svg');
+  assert.match(await readFile(await first.path(), 'utf8'), /page-one/);
+  await reset.click();
+  await picker.waitFor({ state: 'hidden' });
+  await preview.filter({ hasText: 'Hello' }).waitFor();
+  assert(await download.isEnabled());
 }

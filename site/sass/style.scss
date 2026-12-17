@@ -630,6 +630,7 @@ blockquote {
   gap: 6px;
   min-width: 0;
 }
+#page-picker,
 .pane-controls select,
 .pane-controls button {
   min-width: 0;
@@ -642,6 +643,10 @@ blockquote {
   font: 600 13px var(--sans);
   cursor: pointer;
 }
+// WebKit ignores min-height on native selects outside a stretched grid row.
+#page-picker,
+.pane-controls select { height: 36px; }
+#page-picker { max-width: 100%; }
 .pane-controls select {
   text-overflow: ellipsis;
 }
@@ -1202,7 +1207,8 @@ footer.site-footer a:hover { color: var(--text); }
   .editor-host .cm-editor { font-size: 16px; }
   .pane-heading { width: 100%; }
   .pane-controls { flex-basis: 100%; }
-  .pane-controls select,
+  #page-picker,
+  .pane-controls select { height: 44px; }
   .pane-controls button { min-height: 44px; }
   .preview-jump {
     display: inline-flex;
@@ -1219,6 +1225,10 @@ footer.site-footer a:hover { color: var(--text); }
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
+}
+@media (max-width: 380px) {
+  #preview-pane .pane-controls { grid-template-columns: 1fr 1fr; }
+  #frontend-picker { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .container { padding: 0 16px; }

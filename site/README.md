@@ -64,3 +64,7 @@ current page. A pending or incomplete preview disables both Download SVG and
 the keyboard save shortcut. After correcting an error, wait for the updated
 preview before saving. If several examples are requested, the most recent
 selection wins. Reset restores the last example that loaded successfully.
+
+For sources with `newpage`, choose a page beside **preview.svg**. Download SVG
+and the editor save shortcut export that page as `diagram-1.svg`,
+`diagram-2.svg`, and so on. Single-page downloads keep the name `diagram.svg`.
