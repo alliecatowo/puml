@@ -3,7 +3,7 @@ use crate::render::svg::escape_text;
 
 use super::class_types::ClassNodeBox;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct ClassGroupFrameRect {
     pub(super) x: i32,
     pub(super) y: i32,
@@ -25,6 +25,15 @@ pub(super) fn class_group_frame_rect(
     group: &RenderGroupFrame,
     max_group_depth: usize,
     node_boxes: &std::collections::BTreeMap<String, ClassNodeBox>,
+) -> Option<ClassGroupFrameRect> {
+    class_group_frame_rect_min_header(group, max_group_depth, node_boxes, false)
+}
+
+pub(super) fn class_group_frame_rect_min_header(
+    group: &RenderGroupFrame,
+    max_group_depth: usize,
+    node_boxes: &std::collections::BTreeMap<String, ClassNodeBox>,
+    enforce_header_min_width: bool,
 ) -> Option<ClassGroupFrameRect> {
     let mut gx_min = i32::MAX;
     let mut gy_min = i32::MAX;
@@ -48,9 +57,15 @@ pub(super) fn class_group_frame_rect(
         (max_group_depth.saturating_sub(group.depth) as i32) * CLASS_GROUP_DEPTH_OUTSET;
     let pad = CLASS_GROUP_BASE_PAD + depth_outset;
     let label_header = CLASS_GROUP_TAB_HEIGHT + CLASS_GROUP_LABEL_GAP + depth_outset;
-    let x = gx_min - pad;
+    let raw_w = (gx_max - gx_min) + pad * 2;
+    let w = if enforce_header_min_width {
+        let min_header_w = ((group.display_label().chars().count() as i32) * 8 + 32).max(80);
+        raw_w.max(min_header_w)
+    } else {
+        raw_w
+    };
+    let x = gx_min - pad - (w - raw_w) / 2;
     let y = gy_min - pad - label_header;
-    let w = (gx_max - gx_min) + pad * 2;
     let h = (gy_max - gy_min) + pad * 2 + label_header;
 
     Some(ClassGroupFrameRect {
@@ -71,9 +86,15 @@ pub(super) fn render_class_group_frames(
     group_frames: &[RenderGroupFrame],
     max_group_depth: usize,
     node_boxes: &std::collections::BTreeMap<String, ClassNodeBox>,
+    enforce_header_min_width: bool,
 ) {
     for group in group_frames {
-        let Some(rect) = class_group_frame_rect(group, max_group_depth, node_boxes) else {
+        let Some(rect) = class_group_frame_rect_min_header(
+            group,
+            max_group_depth,
+            node_boxes,
+            enforce_header_min_width,
+        ) else {
             continue;
         };
         let fx = rect.x;
