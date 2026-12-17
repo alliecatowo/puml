@@ -205,8 +205,32 @@ class GateContracts(unittest.TestCase):
             original = '[profile.release]\nopt-level = "z"\n[profile.release-ci]\ninherits = "release"\n'
             manifest.write_text(original)
             profile = bench_run.compile_profile(root, False)
-            manifest.write_text(original + '[profile.release.package.example]\nopt-level = 0\n')
-            self.assertNotEqual(bench_run.compile_profile(root, False), profile)
+            for table in ("profile.release.package.example", 'profile."release".build-override'):
+                manifest.write_text(original + f'[{table}]\nopt-level = 0\n')
+                self.assertNotEqual(bench_run.compile_profile(root, False), profile)
+
+    def test_compiler_overrides_are_probed(self):
+        with patch.object(bench_run, "checked_output", return_value="rustc test") as probe:
+            with patch.dict(os.environ, {"RUSTC": "", "CARGO_BUILD_RUSTC": "cargo-compiler"}):
+                bench_run.compile_profile(ROOT, False)
+                probe.assert_called_with(["cargo-compiler", "-vV"], ROOT)
+                os.environ["RUSTC"] = "explicit-compiler"
+                bench_run.compile_profile(ROOT, False)
+                probe.assert_called_with(["explicit-compiler", "-vV"], ROOT)
+
+    def test_wrong_output_fails_even_when_the_process_succeeds(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = {path: b"test" for path in bench_gate.FIXTURES}
+            for name in bench_gate.SCENARIO_NAMES:
+                result = CompletedProcess([], 0, b"invalid", b"")
+                if name == "render_file":
+                    result.stdout = b""
+                    (root / bench_run.OUTPUT).write_bytes(b"<svg/>")
+                with self.subTest(name=name), patch.object(bench_run, "run_cli", return_value=(result, 1.0)):
+                    with self.assertRaisesRegex(ValueError, name):
+                        bench_run.run_scenario(root / "candidate", name, root, fixtures)
+            self.assertFalse((root / bench_run.OUTPUT).exists())
 
     def test_candidate_reuse_requires_exact_receipt(self):
         with TemporaryDirectory() as directory:

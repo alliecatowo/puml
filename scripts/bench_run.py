@@ -69,10 +69,15 @@ def compile_profile(source: Path, stripped: bool) -> dict:
         # System Python on macOS predates tomllib. Fingerprint the release
         # tables conservatively, including build and per-package overrides.
         sections = re.split(r"(?m)(?=^[ \t]*\[)", manifest)
-        settings = [
-            section.strip() for section in sections
-            if re.match(r"\s*\[\s*profile\s*\.\s*release\s*[.\]]", section)
-        ]
+        settings = []
+        for section in sections:
+            header = section.partition("]")[0].strip()
+            # TOML permits both single and double quotes around dotted keys.
+            normalized = "".join(header.split()).replace('"', "").replace("'", "")
+            if normalized == "[profile.release" or normalized.startswith("[profile.release."):
+                settings.append(section.strip())
+            elif "\\" in header:
+                raise ValueError("escaped profile keys require Python 3.11 or later")
     else:
         settings = tomllib.loads(manifest).get("profile", {}).get("release")
     if not settings:
@@ -96,9 +101,10 @@ def compile_profile(source: Path, stripped: bool) -> dict:
             if file.is_file()
         },
     }
+    compiler = os.environ.get("RUSTC") or os.environ.get("CARGO_BUILD_RUSTC") or "rustc"
     return {
         "cargo_profile": "release",
-        "compiler": checked_output(["rustc", "-vV"], source),
+        "compiler": checked_output([compiler, "-vV"], source),
         "configuration_sha256": hashlib.sha256(
             json.dumps(configuration, sort_keys=True).encode()
         ).hexdigest(),
@@ -188,6 +194,8 @@ def check_output(name: str, stdout: bytes, stderr: bytes, cwd: Path) -> None:
         check_svg((cwd / OUTPUT).read_bytes(), {"Alice", "Bob", "hi", "hello"})
     elif name == "render_stdin":
         check_svg(stdout, {"Alice", "Bob", "hi", "hello"})
+    else:
+        raise ValueError(f"unknown benchmark scenario {name!r}")
 
 
 def run_cli(binary: Path, arguments: list[str], cwd: Path, stdin: bytes | None) -> tuple[subprocess.CompletedProcess, float]:
