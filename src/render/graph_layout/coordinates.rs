@@ -117,7 +117,7 @@ pub(super) fn assign_coordinates(
     // clear the collision.
     {
         let pad = options.group_padding;
-        let label_reserve = PKG_TAB_HEIGHT as f64;
+        let label_reserve = options.group_label_reserve.unwrap_or(PKG_TAB_HEIGHT as f64);
         // Compute current group bboxes from positions.
         let compute_bounds =
             |positions: &BTreeMap<String, (f64, f64)>| -> BTreeMap<String, (f64, f64, f64, f64)> {

@@ -167,6 +167,11 @@ pub(super) fn class_run_layout(
     } else {
         (row_gap + max_node_h) as f64
     };
+    let shared_source_port_edges = if is_class_diagram {
+        super::class_relation_labels::collect_shared_source_port_edges(document)
+    } else {
+        std::collections::BTreeSet::new()
+    };
     let gl_options = GlOptions {
         rank_separation,
         node_separation: if is_c4_diagram {
@@ -176,6 +181,8 @@ pub(super) fn class_run_layout(
         },
         group_padding: if is_object || is_usecase || is_c4_diagram {
             8.0
+        } else if is_class_diagram {
+            super::group_frames::CLASS_GROUP_BASE_PAD as f64
         } else {
             16.0
         },
@@ -185,6 +192,12 @@ pub(super) fn class_run_layout(
         stack_staggered_group_collisions: is_class_diagram,
         skip_group_collision_resolution: is_usecase,
         max_rank_width: is_class_diagram.then_some(1150.0),
+        group_label_reserve: is_class_diagram.then_some(
+            (super::group_frames::CLASS_GROUP_TAB_HEIGHT
+                + super::group_frames::CLASS_GROUP_LABEL_GAP) as f64,
+        ),
+        separate_channel_tracks: is_class_diagram,
+        shared_source_port_edges,
     };
 
     let mut gl_result = layout_hierarchical(&gl_nodes, &gl_edges, &gl_options);

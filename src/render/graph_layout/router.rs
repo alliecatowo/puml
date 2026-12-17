@@ -7,15 +7,19 @@ use std::collections::BTreeMap;
 mod channels;
 mod contract;
 mod obstacles;
+mod tracks;
 
 use channels::{
     build_route_channels, collect_channel_edge_owners, ChannelEdgeOwner, RouteChannelBuildInput,
 };
 pub use contract::EdgeRouting;
-#[cfg(test)]
-pub(super) use contract::RouteOptions;
-pub(super) use contract::{route_edges, ChannelRouter, RouteRequest, Router, RoutingResult};
+pub(super) use contract::{
+    route_edges_with_options, ChannelRouter, RouteOptions, RouteRequest, Router, RoutingResult,
+};
 use obstacles::{detour_x_for_vertical_route, vertical_route_crosses_node, VerticalRouteCheck};
+use tracks::{
+    compute_separated_port_offsets, plan_separated_channel_tracks, ChannelBend, TrackEdgeMeta,
+};
 
 impl Router for ChannelRouter {
     fn route(&self, request: RouteRequest<'_>) -> RoutingResult {
@@ -172,8 +176,41 @@ impl Router for ChannelRouter {
         // channel (e.g. K2,2 backend edges), spread their endpoint x positions
         // across a small horizontal fan so each edge leaves/arrives at a distinct
         // lane and port.
+        let mut edge_src_port_dx: BTreeMap<String, f64> = BTreeMap::new();
         let mut edge_tgt_port_dx: BTreeMap<String, f64> = BTreeMap::new();
-        {
+        if self.options.separate_channel_tracks {
+            let metas: Vec<TrackEdgeMeta> = edge_infos
+                .iter()
+                .filter_map(|ei| {
+                    let &(sx, _) = positions.get(ei.src_id.as_str())?;
+                    let &(tx, _) = positions.get(ei.tgt_id.as_str())?;
+                    let sw = node_by_id
+                        .get(ei.src_id.as_str())
+                        .map(|n| n.width)
+                        .unwrap_or(COMPONENT_BOX_WIDTH as f64);
+                    let tw = node_by_id
+                        .get(ei.tgt_id.as_str())
+                        .map(|n| n.width)
+                        .unwrap_or(COMPONENT_BOX_WIDTH as f64);
+                    Some(TrackEdgeMeta {
+                        edge_id: ei.edge_id.clone(),
+                        src_id: ei.src_id.clone(),
+                        tgt_id: ei.tgt_id.clone(),
+                        src_rank: ei.src_rank,
+                        tgt_rank: ei.tgt_rank,
+                        src_cx: sx + sw / 2.0,
+                        tgt_cx: tx + tw / 2.0,
+                    })
+                })
+                .collect();
+            let port_offsets = compute_separated_port_offsets(
+                &metas,
+                &node_by_id,
+                &self.options.shared_source_port_edges,
+            );
+            edge_src_port_dx = port_offsets.src_dx;
+            edge_tgt_port_dx = port_offsets.tgt_dx;
+        } else {
             let mut src_groups: BTreeMap<(String, usize), Vec<(&EdgeInfo, f64)>> = BTreeMap::new();
             let mut tgt_groups: BTreeMap<(String, usize), Vec<(&EdgeInfo, f64)>> = BTreeMap::new();
             for ei in &edge_infos {
@@ -269,6 +306,189 @@ impl Router for ChannelRouter {
                 true,
             );
         }
+
+        // Separate-channel-tracks mode: plan non-collinear channel tracks ONLY
+        // for edges that actually emit horizontal bends in each channel.
+        let separated_plan = if self.options.separate_channel_tracks {
+            let mut bends: Vec<ChannelBend> = Vec::new();
+            for ei in &edge_infos {
+                let Some(&(sx, sy)) = positions.get(ei.src_id.as_str()) else {
+                    continue;
+                };
+                let Some(&(tx, ty)) = positions.get(ei.tgt_id.as_str()) else {
+                    continue;
+                };
+                let (sw, sh) = node_by_id
+                    .get(ei.src_id.as_str())
+                    .map(|n| (n.width, n.height))
+                    .unwrap_or((COMPONENT_BOX_WIDTH as f64, COMPONENT_BOX_HEIGHT as f64));
+                let (tw, th) = node_by_id
+                    .get(ei.tgt_id.as_str())
+                    .map(|n| (n.width, n.height))
+                    .unwrap_or((COMPONENT_BOX_WIDTH as f64, COMPONENT_BOX_HEIGHT as f64));
+                let src_dx = edge_src_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
+                let tgt_dx = edge_tgt_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
+                let src_px = sx + sw / 2.0 + src_dx;
+                let tgt_px = tx + tw / 2.0 + tgt_dx;
+
+                let shared_bus = self
+                    .options
+                    .shared_source_port_edges
+                    .contains(&ei.edge_id)
+                    .then(|| ei.src_id.clone());
+
+                if ei.src_rank == ei.tgt_rank {
+                    bends.push(ChannelBend {
+                        edge_id: ei.edge_id.clone(),
+                        channel: ei.src_rank,
+                        x_min: src_px.min(tgt_px),
+                        x_max: src_px.max(tgt_px),
+                        top_x: Some(src_px),
+                        bot_x: None,
+                        shared_bus_group: None,
+                    });
+                    continue;
+                }
+                let goes_down = ei.src_rank < ei.tgt_rank;
+                let src_py = if goes_down { sy + sh } else { sy };
+                let tgt_py = if goes_down { ty } else { ty + th };
+                let (min_r, max_r) = if goes_down {
+                    (ei.src_rank, ei.tgt_rank)
+                } else {
+                    (ei.tgt_rank, ei.src_rank)
+                };
+                let column_aligned = (src_px - tgt_px).abs() <= 4.0;
+                let vcheck = VerticalRouteCheck {
+                    x: src_px,
+                    y1: src_py,
+                    y2: tgt_py,
+                    source_id: ei.src_id.as_str(),
+                    target_id: ei.tgt_id.as_str(),
+                    nodes,
+                    positions,
+                    group_bounds,
+                };
+                let blocked_v = vertical_route_crosses_node(vcheck);
+                if column_aligned && !blocked_v {
+                    continue;
+                }
+                if column_aligned && blocked_v && max_r - min_r > 1 {
+                    let first_ch = if goes_down {
+                        ei.src_rank
+                    } else {
+                        ei.src_rank - 1
+                    };
+                    let last_ch = if goes_down {
+                        ei.tgt_rank - 1
+                    } else {
+                        ei.tgt_rank
+                    };
+                    let detour_x =
+                        detour_x_for_vertical_route(vcheck, self.options.track_spacing * 2.0);
+                    let (first_top, first_bot) = if goes_down {
+                        (Some(src_px), Some(detour_x))
+                    } else {
+                        (Some(detour_x), Some(src_px))
+                    };
+                    let (last_top, last_bot) = if goes_down {
+                        (Some(detour_x), Some(tgt_px))
+                    } else {
+                        (Some(tgt_px), Some(detour_x))
+                    };
+                    bends.push(ChannelBend {
+                        edge_id: ei.edge_id.clone(),
+                        channel: first_ch,
+                        x_min: src_px.min(detour_x),
+                        x_max: src_px.max(detour_x),
+                        top_x: first_top,
+                        bot_x: first_bot,
+                        shared_bus_group: shared_bus.clone(),
+                    });
+                    bends.push(ChannelBend {
+                        edge_id: ei.edge_id.clone(),
+                        channel: last_ch,
+                        x_min: tgt_px.min(detour_x),
+                        x_max: tgt_px.max(detour_x),
+                        top_x: last_top,
+                        bot_x: last_bot,
+                        shared_bus_group: None,
+                    });
+                } else {
+                    let blocked_drop_detour = if max_r - min_r > 1 {
+                        let probe_y = channel_mid_y(min_r);
+                        let drop_check = VerticalRouteCheck {
+                            x: tgt_px,
+                            y1: probe_y,
+                            y2: tgt_py,
+                            source_id: ei.src_id.as_str(),
+                            target_id: ei.tgt_id.as_str(),
+                            nodes,
+                            positions,
+                            group_bounds,
+                        };
+                        vertical_route_crosses_node(drop_check).then(|| {
+                            detour_x_for_vertical_route(
+                                drop_check,
+                                self.options.track_spacing * 2.0,
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(detour_x) = blocked_drop_detour {
+                        let (first_top, last_bot) = if goes_down {
+                            (Some(src_px), Some(tgt_px))
+                        } else {
+                            (Some(tgt_px), Some(src_px))
+                        };
+                        bends.push(ChannelBend {
+                            edge_id: ei.edge_id.clone(),
+                            channel: min_r,
+                            x_min: src_px.min(detour_x),
+                            x_max: src_px.max(detour_x),
+                            top_x: first_top,
+                            bot_x: Some(detour_x),
+                            shared_bus_group: shared_bus.clone(),
+                        });
+                        bends.push(ChannelBend {
+                            edge_id: ei.edge_id.clone(),
+                            channel: max_r - 1,
+                            x_min: tgt_px.min(detour_x),
+                            x_max: tgt_px.max(detour_x),
+                            top_x: Some(detour_x),
+                            bot_x: last_bot,
+                            shared_bus_group: None,
+                        });
+                    } else {
+                        let (top_x, bot_x) = if goes_down {
+                            (Some(src_px), Some(tgt_px))
+                        } else {
+                            (Some(tgt_px), Some(src_px))
+                        };
+                        bends.push(ChannelBend {
+                            edge_id: ei.edge_id.clone(),
+                            channel: min_r,
+                            x_min: src_px.min(tgt_px),
+                            x_max: src_px.max(tgt_px),
+                            top_x,
+                            bot_x,
+                            shared_bus_group: shared_bus,
+                        });
+                    }
+                }
+            }
+            Some(plan_separated_channel_tracks(
+                &bends,
+                &rank_bottom_y,
+                &rank_top_y,
+                group_bounds,
+                self.options.package_header_clearance,
+                self.options.track_spacing.max(10.0),
+                &self.options.shared_source_port_edges,
+            ))
+        } else {
+            None
+        };
 
         // channel_next_track[upper_rank] = next available track index
         let mut channel_next_track: BTreeMap<usize, usize> = BTreeMap::new();
@@ -430,16 +650,26 @@ impl Router for ChannelRouter {
                 .map(|n| (n.width, n.height))
                 .unwrap_or((COMPONENT_BOX_WIDTH as f64, COMPONENT_BOX_HEIGHT as f64));
 
-            let track = *edge_track.get(&ei.edge_id).unwrap_or(&0);
+            let track = separated_plan
+                .as_ref()
+                .and_then(|p| p.edge_track.get(&ei.edge_id).copied())
+                .unwrap_or_else(|| *edge_track.get(&ei.edge_id).unwrap_or(&0));
+            let src_port_dx = edge_src_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
 
             let path = if ei.src_rank == ei.tgt_rank {
                 // Same-rank U-shape: exit bottom of source, route through channel
                 // below rank, enter bottom of target.
-                let src_bottom_x = sx + sw / 2.0;
+                let src_bottom_x = sx + sw / 2.0 + src_port_dx;
                 let src_bottom_y = sy + sh;
-                let tgt_bottom_x = tx + tw / 2.0;
+                let tgt_bottom_x =
+                    tx + tw / 2.0 + edge_tgt_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
                 let tgt_bottom_y = ty + th;
-                let ch_y = channel_mid_y(ei.src_rank) + symmetric_offset(ei.src_rank, track);
+                let ch_y = separated_plan
+                    .as_ref()
+                    .and_then(|p| p.bend_y.get(&(ei.src_rank, ei.edge_id.clone())).copied())
+                    .unwrap_or_else(|| {
+                        channel_mid_y(ei.src_rank) + symmetric_offset(ei.src_rank, track)
+                    });
                 vec![
                     (src_bottom_x, src_bottom_y),
                     (src_bottom_x, ch_y),
@@ -453,9 +683,9 @@ impl Router for ChannelRouter {
 
                 // Source port: bottom if going down, top if going up.
                 let (src_port_x, src_port_y) = if goes_down {
-                    (sx + sw / 2.0, sy + sh)
+                    (sx + sw / 2.0 + src_port_dx, sy + sh)
                 } else {
-                    (sx + sw / 2.0, sy)
+                    (sx + sw / 2.0 + src_port_dx, sy)
                 };
                 // Target port: top if going down, bottom if going up.
                 let (tgt_port_x, tgt_port_y) = if goes_down {
@@ -534,6 +764,16 @@ impl Router for ChannelRouter {
                 };
                 let blocked_vertical = vertical_route_crosses_node(vertical_route);
 
+                let resolve_ch_y = |ch: usize| -> f64 {
+                    if let Some(y) = separated_plan
+                        .as_ref()
+                        .and_then(|p| p.bend_y.get(&(ch, ei.edge_id.clone())).copied())
+                    {
+                        return y;
+                    }
+                    soft_clamp_ch_y(ch, channel_mid_y(ch) + symmetric_offset(ch, track))
+                };
+
                 if column_aligned && !blocked_vertical {
                     // Straight vertical: no channel waypoints needed.
                     // The pts vec already has src_port pushed above; just push a
@@ -552,14 +792,8 @@ impl Router for ChannelRouter {
                     } else {
                         ei.tgt_rank
                     };
-                    let first_ch_y = soft_clamp_ch_y(
-                        first_ch,
-                        channel_mid_y(first_ch) + symmetric_offset(first_ch, track),
-                    );
-                    let last_ch_y = soft_clamp_ch_y(
-                        last_ch,
-                        channel_mid_y(last_ch) + symmetric_offset(last_ch, track),
-                    );
+                    let first_ch_y = resolve_ch_y(first_ch);
+                    let last_ch_y = resolve_ch_y(last_ch);
                     let detour_x = detour_x_for_vertical_route(
                         vertical_route,
                         self.options.track_spacing * 2.0,
@@ -572,8 +806,7 @@ impl Router for ChannelRouter {
                     // Single channel hop: route through the inter-rank channel
                     // midpoint with a symmetric track offset so the horizontal
                     // bend is clearly visible.
-                    let raw_ch_y = channel_mid_y(min_r) + symmetric_offset(min_r, track);
-                    let ch_y = soft_clamp_ch_y(min_r, raw_ch_y);
+                    let ch_y = resolve_ch_y(min_r);
                     pts.push((src_port_x, ch_y));
                     pts.push((tgt_port_x, ch_y));
                 } else {
@@ -584,8 +817,7 @@ impl Router for ChannelRouter {
                     // The symmetric track offset is applied to the first channel so that
                     // parallel multi-rank edges fan out and don't overlap.
                     let ch = min_r;
-                    let raw_ch_y = channel_mid_y(ch) + symmetric_offset(ch, track);
-                    let ch_y = soft_clamp_ch_y(ch, raw_ch_y);
+                    let ch_y = resolve_ch_y(ch);
                     pts.push((src_port_x, ch_y));
                     pts.push((tgt_port_x, ch_y));
 
@@ -621,10 +853,7 @@ impl Router for ChannelRouter {
                         );
                         // Compute y for the last channel above the target rank.
                         let last_ch = max_r - 1;
-                        let last_ch_y = soft_clamp_ch_y(
-                            last_ch,
-                            channel_mid_y(last_ch) + symmetric_offset(last_ch, track),
-                        );
+                        let last_ch_y = resolve_ch_y(last_ch);
                         pts.push((detour_x, ch_y));
                         pts.push((detour_x, last_ch_y));
                         pts.push((tgt_port_x, last_ch_y));
@@ -654,18 +883,36 @@ impl Router for ChannelRouter {
             paths.insert(ei.edge_id.clone(), path);
         }
 
+        let final_channel_max_track = separated_plan
+            .as_ref()
+            .map(|p| &p.channel_max_track)
+            .unwrap_or(&channel_max_track);
+        let final_channel_edge_owners = separated_plan
+            .as_ref()
+            .map(|p| &p.channel_edge_owners)
+            .unwrap_or(&channel_edge_owners);
+        let final_symmetric_offset = |ch: usize, trk: usize| -> f64 {
+            if let Some(y) = separated_plan
+                .as_ref()
+                .and_then(|p| p.channel_y_by_track.get(&(ch, trk)).copied())
+            {
+                return y - channel_mid_y(ch);
+            }
+            symmetric_offset(ch, trk)
+        };
+
         RoutingResult {
             edge_paths: paths,
             route_channels: build_route_channels(RouteChannelBuildInput {
-                channel_max_track: &channel_max_track,
-                channel_edge_owners: &channel_edge_owners,
+                channel_max_track: final_channel_max_track,
+                channel_edge_owners: final_channel_edge_owners,
                 positions,
                 nodes,
                 group_bounds,
                 rank_bottom_y: &rank_bottom_y,
                 rank_top_y: &rank_top_y,
                 channel_mid_y: &channel_mid_y,
-                symmetric_offset: &symmetric_offset,
+                symmetric_offset: &final_symmetric_offset,
                 track_spacing: self.options.track_spacing,
             }),
         }

@@ -303,6 +303,9 @@ fn render_box_grid_artifact(doc: &FamilyDocument, family: &str) -> RenderArtifac
             && (has_lollipop_endpoint || has_interface_endpoint),
         skip_group_collision_resolution: false,
         max_rank_width: None,
+        group_label_reserve: None,
+        separate_channel_tracks: false,
+        shared_source_port_edges: std::collections::BTreeSet::new(),
     };
 
     // Run hierarchical layout

@@ -10,6 +10,10 @@ use crate::render::relation::{
 };
 use crate::render::svg::escape_text;
 
+use super::class_label_placement::{
+    marker_exclusion_rect, render_class_relation_labels_pass, ClassLabelPassInput, EdgeSegment,
+    PendingClassRelationLabels, TextRect,
+};
 use super::class_relation_labels::{relation_label_svg, resolve_relation_endpoint_key};
 use super::class_routing::{
     class_box_anchor_toward_point, class_nudge_label_x, class_nudge_label_y_with_frames,
@@ -38,6 +42,7 @@ pub(super) struct ClassRelationCtx<'a> {
     /// Used to clamp edge labels so they don't escape into the title band.
     pub(super) canvas_margin_y: i32,
     pub(super) svg_width: i32,
+    pub(super) svg_height: i32,
     /// True for class diagrams (`DiagramKind::Class`). Enables class-specific
     /// routed vertical-port preservation so cross-rank channel routes are not
     /// collapsed into diagonal back-into-box stubs (#1548).
@@ -379,6 +384,10 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         .map(|nb| (nb.x as f64, nb.y as f64, nb.w as f64, nb.h as f64))
         .collect();
 
+    let mut pending_class_labels: Vec<PendingClassRelationLabels<'_>> = Vec::new();
+    let mut class_edge_segments: Vec<EdgeSegment> = Vec::new();
+    let mut class_marker_rects: Vec<TextRect> = Vec::new();
+
     for (rel_idx, relation) in ctx.relations.iter().enumerate() {
         let (from_name, to_name, normalized_arrow) =
             normalize_relation_endpoints(&relation.from, &relation.to, &relation.arrow);
@@ -712,9 +721,13 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                     } else {
                         ClassPortSide::Bottom
                     };
-                    let mut nx1 = (first.0 + lat_offset).clamp(from.x, from.x + from.w);
+                    // Router port-fanning (`tracks.rs`) already separates
+                    // converging/diverging/parallel ports for class diagrams,
+                    // so keep the routed x-coordinates without re-applying
+                    // `lat_offset`.
+                    let mut nx1 = first.0.clamp(from.x, from.x + from.w);
                     let mut ny1 = if src_bot { from.y + from.h } else { from.y };
-                    let mut nx2 = (last.0 + lat_offset).clamp(to.x, to.x + to.w);
+                    let mut nx2 = last.0.clamp(to.x, to.x + to.w);
                     let mut ny2 = if tgt_top { to.y } else { to.y + to.h };
                     if matches!(
                         normalized_arrow.start_marker(),
@@ -773,7 +786,7 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         };
         if let Some(ref mut pts) = ortho_pts {
             let (shift_x, shift_y) = if preserved_vertical_ports {
-                (lat_offset, 0)
+                (0, 0)
             } else {
                 (off_x, off_y)
             };
@@ -878,6 +891,65 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                         pts[cn_now - 2].0 = pnx;
                     } else {
                         pts[cn_now - 2].1 = pny;
+                    }
+                }
+            }
+            // For class diagrams with diamond markers pushed outward by
+            // `DIAMOND_PUSH`, keep the first/last horizontal bend strictly
+            // beyond the 14px diamond glyph so the horizontal segment never
+            // exits through the middle of the diamond.
+            if preserved_vertical_ports && pts.len() >= 4 && (y2 - y1).abs() >= 28 {
+                let start_diamond = matches!(
+                    normalized_arrow.start_marker(),
+                    Some(
+                        FamilyRelationEndpointMarker::DiamondFilled
+                            | FamilyRelationEndpointMarker::DiamondOpen
+                    )
+                );
+                let end_diamond = matches!(
+                    normalized_arrow.end_marker(),
+                    Some(
+                        FamilyRelationEndpointMarker::DiamondFilled
+                            | FamilyRelationEndpointMarker::DiamondOpen
+                    )
+                );
+                if start_diamond && pts[1].1 == pts[2].1 {
+                    match from_anchor.side {
+                        ClassPortSide::Bottom => {
+                            let min_bend_y = (y1 + 16).min(y2 - 12);
+                            if pts[1].1 < min_bend_y && min_bend_y > y1 {
+                                pts[1].1 = min_bend_y;
+                                pts[2].1 = min_bend_y;
+                            }
+                        }
+                        ClassPortSide::Top => {
+                            let max_bend_y = (y1 - 16).max(y2 + 12);
+                            if pts[1].1 > max_bend_y && max_bend_y < y1 {
+                                pts[1].1 = max_bend_y;
+                                pts[2].1 = max_bend_y;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let n = pts.len();
+                if end_diamond && pts[n - 3].1 == pts[n - 2].1 {
+                    match to_anchor.side {
+                        ClassPortSide::Top => {
+                            let max_bend_y = (y2 - 16).max(y1 + 12);
+                            if pts[n - 2].1 > max_bend_y && max_bend_y < y2 {
+                                pts[n - 3].1 = max_bend_y;
+                                pts[n - 2].1 = max_bend_y;
+                            }
+                        }
+                        ClassPortSide::Bottom => {
+                            let min_bend_y = (y2 + 16).min(y1 - 12);
+                            if pts[n - 2].1 < min_bend_y && min_bend_y > y2 {
+                                pts[n - 3].1 = min_bend_y;
+                                pts[n - 2].1 = min_bend_y;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1072,6 +1144,60 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         if relation.right_lollipop {
             render_lollipop_endpoint(out, x2, y2, relation_color);
         }
+        if ctx.is_class_diagram {
+            let final_pts = ortho_pts.unwrap_or_else(|| vec![(x1, y1), (x2, y2)]);
+            if !relation.hidden {
+                for seg in final_pts.windows(2) {
+                    let (ax, ay) = seg[0];
+                    let (bx, by) = seg[1];
+                    if ax != bx || ay != by {
+                        class_edge_segments.push(EdgeSegment { ax, ay, bx, by });
+                    }
+                }
+                if let Some(mr) =
+                    marker_exclusion_rect(from_anchor, normalized_arrow.start_marker())
+                {
+                    class_marker_rects.push(mr);
+                }
+                if let Some(mr) = marker_exclusion_rect(to_anchor, normalized_arrow.end_marker()) {
+                    class_marker_rects.push(mr);
+                }
+                let has_start_diamond = matches!(
+                    normalized_arrow.start_marker(),
+                    Some(
+                        FamilyRelationEndpointMarker::DiamondFilled
+                            | FamilyRelationEndpointMarker::DiamondOpen
+                    )
+                );
+                let has_end_diamond = matches!(
+                    normalized_arrow.end_marker(),
+                    Some(
+                        FamilyRelationEndpointMarker::DiamondFilled
+                            | FamilyRelationEndpointMarker::DiamondOpen
+                    )
+                );
+                let label_color = relation
+                    .label_color
+                    .as_ref()
+                    .map(|c| c.as_str().to_owned())
+                    .unwrap_or_else(|| ctx.class_style.member_color.clone());
+                pending_class_labels.push(PendingClassRelationLabels {
+                    relation,
+                    from_box: *from,
+                    to_box: *to,
+                    from_anchor,
+                    to_anchor,
+                    has_start_marker: style.start_marker.is_some(),
+                    has_end_marker: style.end_marker.is_some(),
+                    has_start_diamond,
+                    has_end_diamond,
+                    polyline: final_pts,
+                    usecase_dependency,
+                    label_color,
+                });
+            }
+            continue;
+        }
         if let Some(left) = &relation.left_cardinality {
             out.push_str(&format!(
                 "<text x=\"{x}\" y=\"{y}\" text-anchor=\"end\" font-family=\"monospace\" font-size=\"10\" fill=\"{member_color}\">{txt}</text>",
@@ -1262,5 +1388,21 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                 .unwrap_or_else(|| ctx.class_style.member_color.clone());
             out.push_str(&relation_label_svg(lx, ly, label, 11, &lbl_fill));
         }
+    }
+    if ctx.is_class_diagram && !pending_class_labels.is_empty() {
+        render_class_relation_labels_pass(
+            out,
+            &pending_class_labels,
+            &ClassLabelPassInput {
+                all_segments: &class_edge_segments,
+                marker_rects: &class_marker_rects,
+                node_boxes: ctx.node_boxes,
+                group_frame_rects: &ctx.group_frame_rects,
+                svg_width: ctx.svg_width,
+                svg_height: ctx.svg_height,
+                canvas_top: ctx.margin_top + 4,
+                member_color: &ctx.class_style.member_color,
+            },
+        );
     }
 }

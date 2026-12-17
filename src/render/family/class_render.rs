@@ -621,9 +621,10 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             .nodes
             .iter()
             .all(|node| matches!(node.kind, FamilyNodeKind::Object));
-    // #1292: Compute group-frame rects for usecase diagrams so the relation
-    // renderer can snap edges to frame boundaries.
-    let group_frame_rects: Vec<_> = if is_usecase {
+    // #1292 / #1548: Compute group-frame rects for usecase diagrams (frame-edge
+    // snapping) and class diagrams (label/multiplicity clearance around package
+    // tabs and borders).
+    let group_frame_rects: Vec<_> = if is_usecase || is_class_diagram {
         group_frames
             .iter()
             .filter_map(|gf| class_group_frame_rect(gf, max_group_depth, &node_boxes))
@@ -648,6 +649,7 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             margin_top,
             canvas_margin_y: margin_top + title_block_height + group_top_reserve,
             svg_width,
+            svg_height,
             is_class_diagram,
             is_object_diagram,
             edge_routing: document.edge_routing,

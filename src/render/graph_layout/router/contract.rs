@@ -81,6 +81,8 @@ pub(in crate::render::graph_layout) struct RouteOptions {
     pub track_spacing: f64,
     pub max_tracks: usize,
     pub package_header_clearance: f64,
+    pub separate_channel_tracks: bool,
+    pub shared_source_port_edges: BTreeSet<String>,
 }
 
 impl Default for RouteOptions {
@@ -89,6 +91,8 @@ impl Default for RouteOptions {
             track_spacing: TRACK_SPACING,
             max_tracks: MAX_TRACKS,
             package_header_clearance: PKG_HEADER_ROUTING_CLEARANCE,
+            separate_channel_tracks: false,
+            shared_source_port_edges: BTreeSet::new(),
         }
     }
 }
@@ -123,14 +127,15 @@ impl ChannelRouter {
     }
 }
 
-pub(in crate::render::graph_layout) fn route_edges(
+pub(in crate::render::graph_layout) fn route_edges_with_options(
     nodes: &[NodeSize],
     edges: &[EdgeSpec],
     positions: &BTreeMap<String, (f64, f64)>,
     reversed_edges: &BTreeSet<String>,
     group_bounds: &BTreeMap<String, (f64, f64, f64, f64)>,
+    options: RouteOptions,
 ) -> RoutingResult {
-    ChannelRouter::default().route(RouteRequest {
+    ChannelRouter { options }.route(RouteRequest {
         nodes,
         edges,
         positions,

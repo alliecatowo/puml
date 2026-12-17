@@ -28,7 +28,7 @@ use super::layout_constants::{
 };
 use crate::render_core::RenderScene;
 use crate::render_core::RouteChannel;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Size specification for one node.
 #[derive(Debug, Clone)]
@@ -118,6 +118,18 @@ pub struct LayoutOptions {
     /// diagrams).  When `None`, preserves the legacy grouped-rank wrapping
     /// heuristic.
     pub max_rank_width: Option<f64>,
+    /// Optional vertical label-header reserve (px) used when computing group
+    /// bounding boxes and resolving group-frame collisions.  Defaults to
+    /// `PKG_TAB_HEIGHT` (40 px) when `None`.
+    pub group_label_reserve: Option<f64>,
+    /// Enable source-level separated channel tracks and converging/diverging
+    /// boundary port fanning so distinct edges never collapse onto a shared
+    /// collinear channel `y` or collide arrowheads on a single port pixel.
+    pub separate_channel_tracks: bool,
+    /// Edge IDs (e.g. `<|--` inheritance edges) that should share a single
+    /// source port when two or more leave the same side of the same parent
+    /// node under `separate_channel_tracks`.
+    pub shared_source_port_edges: BTreeSet<String>,
 }
 
 impl Default for LayoutOptions {
@@ -132,6 +144,9 @@ impl Default for LayoutOptions {
             stack_staggered_group_collisions: false,
             skip_group_collision_resolution: false,
             max_rank_width: None,
+            group_label_reserve: None,
+            separate_channel_tracks: false,
+            shared_source_port_edges: BTreeSet::new(),
         }
     }
 }
@@ -176,12 +191,21 @@ pub fn layout_hierarchical(
     let group_bounds = groups::compute_group_bounds(nodes, &node_positions, options);
 
     // Step 5 — Orthogonal edge routing (Stage 3: channel-based)
-    let routing = router::route_edges(
+    let route_options = router::RouteOptions {
+        separate_channel_tracks: options.separate_channel_tracks,
+        shared_source_port_edges: options.shared_source_port_edges.clone(),
+        package_header_clearance: options
+            .group_label_reserve
+            .unwrap_or(router::RouteOptions::default().package_header_clearance),
+        ..router::RouteOptions::default()
+    };
+    let routing = router::route_edges_with_options(
         nodes,
         edges,
         &node_positions,
         &reversed_edges,
         &group_bounds,
+        route_options,
     );
 
     let scene = scene::build_render_scene(scene::SceneBuildInput {
