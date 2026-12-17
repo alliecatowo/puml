@@ -570,6 +570,11 @@ blockquote {
 }
 
 // ---------- Editor ----------
+// Keep Studio's navigation and footer aligned with the wider editor.
+.studio > .container,
+body:has(> .studio) > :is(.site-nav, .site-footer) > .container {
+  max-width: 1760px;
+}
 .studio {
   padding-block: clamp(24px, 4vw, 48px) 20px;
 }
@@ -716,7 +721,6 @@ blockquote {
 .diag-loc:focus-visible {
   background: color-mix(in srgb, var(--bad) 18%, transparent);
   border-color: var(--bad);
-  outline: none;
 }
 
 .diag-msg {
@@ -840,7 +844,6 @@ blockquote {
 }
 .include-pill:hover,
 .include-pill:focus-visible {
-  outline: none;
   filter: brightness(1.15);
 }
 .include-pill-detail {
@@ -977,7 +980,6 @@ blockquote {
 .puml-fence-toggle:focus-visible {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--bg-elev) 78%, var(--accent));
-  outline: none;
 }
 
 .puml-fence-toggle:hover {
@@ -1195,6 +1197,13 @@ footer.site-footer a:hover { color: var(--text); }
 @media (max-width: 1100px) {
   .docs { grid-template-columns: 220px minmax(0, 1fr); }
   .docs .toc { display: none; }
+}
+// Give each control group a full row before the two panes stack. When
+// pagination appears, align both titles with the native page picker.
+@media (min-width: 861px) and (max-width: 1199px) {
+  .pane-heading { width: 100%; }
+  .pane-controls { flex-basis: 100%; }
+  .editor-shell:has(#page-picker:not([hidden])) .pane-heading { min-height: 36px; }
 }
 @media (max-width: 860px) {
   .hero .inner,
