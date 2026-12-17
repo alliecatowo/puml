@@ -161,8 +161,9 @@ the reference value.
 
 ### 3. Text content set (`text_set`)
 
-Extracts the inner text of every `<text>` element, strips whitespace, sorts
-the unique strings, and compares the resulting sets.
+Parses SVG `<text>` elements, combining inline formatting spans and keeping
+positioned lines separate. It normalizes whitespace, omits blank labels, and
+compares the unique visible strings.
 
 Threshold: **exact set equality**.  Any difference in the sorted, unique text
 strings counts as a mismatch.
@@ -193,23 +194,22 @@ otherwise                    → match
 
 | Exit code | Condition | Meaning |
 |---|---|---|
-| `0` | `PUML_ORACLE_JAR` unset | Skip sentinel (CI-safe) |
+| `0` | `PUML_ORACLE_JAR` unset | Standalone skip sentinel |
 | `0` | match% ≥ 80 % | Conformance is good |
 | `1` | 50 % ≤ match% < 80 % | Advisory warning; CI passes and PR comment reports `WARN` |
 | `2` | match% < 50 % | Hard failure; CI blocks the PR |
 | `3` | promoted fixture gate failed | Hard failure; CI blocks the PR |
+| `4` | configured execution or report validation failed | Hard failure without a valid conformance outcome |
 
 Only `match` contributes to match%. Fixtures in `drift`, `puml-only`,
 `jar-only`, and `both-fail` all reduce the match percentage because the
 denominator is the full fixture count.
 
-The GitHub Actions gate in `.github/workflows/oracle.yml` treats exit codes `2`
-and `3` as blocking. Exit codes `0` and `1` are converted to a successful
-workflow step, so broad SVG metric drift, JAR-only fixtures, puml-only fixtures,
-and parse failures are advisory unless the overall match percentage drops below
-50% or the row belongs to the promoted fixture list without an explicit
-expectation. The PR comment summarizes the categories so reviewers can triage
-regressions even when the full-corpus report remains advisory.
+The configured workflow verifies a fresh report for the pinned JAR, including
+one result for every fixture and a complete set of promoted checks. It recomputes
+the broad-corpus and promoted outcomes to verify the script exit code. Only a
+complete report can pass or earn an advisory outcome. Exit codes `2` and `3`
+still block the PR and publish the conformance report for investigation.
 
 The generated CI summary is intentionally worded as conformance evidence. It is
 not a pixel-perfect parity claim: puml and Java PlantUML use different layout
@@ -320,8 +320,9 @@ Unset `PUML_ORACLE_JAR` (or just don't set it).  The script exits 0 and
 writes the skip sentinel to the report file — safe to call unconditionally
 from any CI pipeline.
 
-The skip sentinel means "comparison not run"; it does not mean parity passed or
-failed.
+The skip sentinel records that the standalone comparison was unconfigured.
+Supplying a JAR enables the oracle. A missing JAR or Java executable then fails
+the command.
 
 ### Run the Java-free dry-run manifest
 
@@ -335,19 +336,21 @@ does not execute Java, does not require `plantuml.jar`, and does not invoke
 
 ## CI integration
 
-The oracle comparison workflow runs on every pull request targeting `main`,
-on pushes to `main`, and on manual `workflow_dispatch`. It is not path-filtered.
+The oracle comparison workflow selects relevant pull requests and pushes to
+`main`. Manual `workflow_dispatch` also runs the configured oracle.
 See `.github/workflows/oracle.yml` for the full pipeline definition.
 
 The CI workflow publishes one artifact named `oracle-report-<run_number>` with:
 
-- `docs/benchmarks/oracle_report.json`
-- `docs/benchmarks/oracle_report_summary.json`
-- `docs/benchmarks/oracle_report.md`
-- `target/oracle-report-pages/**`
+- `oracle_report.json`
+- `oracle_report_summary.json`
+- `oracle_report.md`
+- `pages/**`
 
-The normal artifact is retained for 90 days. On pushes to `main`, the workflow
-also uploads `target/oracle-report-pages` as a named Pages artifact
+The workflow writes these files to a fresh runner directory. It retains the
+artifact for 90 days, including complete reports for blocking conformance
+outcomes. On pushes to `main`, the workflow also uploads the generated
+`pages` directory as a named Pages artifact
 `oracle-report-pages-<run_number>`.
 
 When the optional sentinel test step runs, CI also publishes a separate
@@ -363,8 +366,9 @@ After the shell oracle, CI runs `cargo test --test oracle_smoke` without
 ignored `oracle_report_schema_is_stable` integration test is skipped in CI
 because the full JAR-backed corpus run already happened in `scripts/oracle.sh`.
 This smoke-test step is `continue-on-error: true`; failures are uploaded in the
-artifact log for diagnosis but do not block the PR. The shell oracle step is the
-only blocking oracle gate, and only when it returns exit code `2`.
+artifact log for diagnosis but do not block the PR. The configured conformance
+step blocks on a broad-corpus failure, a promoted regression, or a report
+validation error.
 
 CI does not commit or push generated reports, update baselines, or change source
 files. The generated report exists only in the job workspace and uploaded
