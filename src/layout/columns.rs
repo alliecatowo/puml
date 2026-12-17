@@ -30,9 +30,8 @@ const MESSAGE_LABEL_SPAN_PADDING: i32 = 20;
 /// `default_monospace_width` (7px/char).
 const CHAR_WIDTH_PX: i32 = 7;
 
-/// Measured monospace advance at `font-size="13"` (~7.80px/char in real
-/// browsers) used for shaped participant roles so centered labels clear icons
-/// and chrome cleanly.
+/// Rounded-up monospace advance at `font-size="13"` (~7.8px/char in browsers).
+/// Participant labels use this font size regardless of the participant shape.
 const MONO_13_CHAR_PX: i32 = 8;
 
 pub(super) struct ParticipantColumns {
@@ -46,8 +45,8 @@ pub(super) struct ParticipantColumns {
 
 /// Role-aware `(min_width, horizontal_padding, char_px)` so shaped participant
 /// icons (stick figure, queue end-caps, hexagon bevels, vertical rails, stacked
-/// collection tabs) retain `>= 4px` separation from centered label text while
-/// `ParticipantRole::Participant` keeps `(40, 14, 7)` unchanged.
+/// collection tabs) retain `>= 4px` separation from centered label text. Plain
+/// participants keep their compact sizing whenever the label already fits.
 fn role_width_metrics(role: ParticipantRole) -> (i32, i32, i32) {
     match role {
         ParticipantRole::Participant => (40, 14, CHAR_WIDTH_PX),
@@ -67,11 +66,13 @@ fn content_participant_width(
     options: &LayoutOptions,
 ) -> i32 {
     let (role_min, role_pad, char_px) = role_width_metrics(role);
-    let max_line_px = lines
+    let max_line_chars = lines
         .iter()
-        .map(|line| (visual_char_count(line) as i32).saturating_mul(char_px))
+        .map(|line| visual_char_count(line))
         .max()
         .unwrap_or(0);
+    let max_line_chars = i32::try_from(max_line_chars).unwrap_or(i32::MAX);
+    let max_line_px = max_line_chars.saturating_mul(char_px);
     let base_max_width = options.participant_width.max(1);
     let max_width = if role == ParticipantRole::Participant {
         base_max_width
@@ -82,9 +83,16 @@ fn content_participant_width(
         text_budget.saturating_add(role_pad)
     };
     let min_width = role_min.min(max_width);
-    max_line_px
+    let width = max_line_px
         .saturating_add(role_pad)
-        .clamp(min_width, max_width)
+        .clamp(min_width, max_width);
+    if role == ParticipantRole::Participant {
+        // Wrapping keeps ordinary words atomic. If such a label is wider than
+        // the preferred box, grow only enough to fit the rendered line.
+        width.max(max_line_chars.saturating_mul(MONO_13_CHAR_PX))
+    } else {
+        width
+    }
 }
 
 fn label_max_line_px(label: &str) -> i32 {
@@ -110,8 +118,8 @@ fn group_boundary_edges(document: &SequencePage, left_id: &str, right_id: &str) 
 }
 
 /// Compute content-driven participant box widths and message-aware column
-/// center spacing while preserving `options.participant_width` wrapping and
-/// `options.participant_spacing` upper bounds on long/overflow labels.
+/// center spacing. The configured participant width still sets the wrapping
+/// budget. A plain header can grow to fit an intact word that exceeds it.
 pub(super) fn compute_participant_columns(
     document: &SequencePage,
     options: &LayoutOptions,

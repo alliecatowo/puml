@@ -170,7 +170,7 @@ impl Default for LayoutOptions {
             // Content-driven sequence column sizing (#88) uses compact outer
             // margins (8px, matching class/object margins) while keeping
             // `participant_width` (80px) and `participant_spacing` (100px) as
-            // upper bounds for wrapping and overflow control.
+            // the preferred wrapping budgets for headers and messages.
             margin: 8,
             participant_spacing: 100,
             participant_width: 80,

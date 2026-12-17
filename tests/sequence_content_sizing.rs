@@ -61,6 +61,31 @@ fn promoted_sequence_targets_stay_within_oracle_viewbox_bands() {
 }
 
 #[test]
+fn pipeline_preprocessor_label_fits_both_plain_participant_boxes() {
+    let source = repo_file("docs/diagrams/pipeline-sequence.puml");
+    let scene = layout_src(&source, LayoutOptions::default());
+    let label = "Preprocessor";
+    // Both desktop browser engines measure just under 8 px at 13 px monospace.
+    let expected_width = 8 * label.len() as i32;
+    for boxes in [&scene.participants, &scene.footboxes] {
+        let participant = boxes
+            .iter()
+            .find(|participant| participant.id == label)
+            .expect("pipeline Preprocessor should have a header and a footbox");
+        assert_eq!(
+            participant.display_lines,
+            [label],
+            "keep the single-word header intact"
+        );
+        assert!(
+            participant.width >= expected_width,
+            "{label} needs {expected_width} px at the rendered font size but its box is {} px",
+            participant.width
+        );
+    }
+}
+
+#[test]
 fn narrow_single_and_short_participants_stay_compact_and_positive() {
     let single = layout_src(
         "@startuml\nparticipant A\n@enduml\n",
