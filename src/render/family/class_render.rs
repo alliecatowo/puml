@@ -25,7 +25,7 @@ use super::class_relation_labels::{
 use super::class_relations::{render_class_relations, ClassRelationCtx};
 use super::class_types::ClassNodeGeometry;
 use super::group_frames::{
-    class_group_frame_rect_min_header, collect_render_group_frames, render_class_group_frames,
+    collect_render_group_frames, compute_group_frame_rects, render_class_group_frames,
     CLASS_GROUP_LABEL_GAP, CLASS_GROUP_TAB_HEIGHT,
 };
 use super::projections::render_family_projection_boxes;
@@ -270,42 +270,49 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         .collect();
 
     // ── Hierarchical layout + node_boxes population ─────────────────────────────
-    let (gl_result_class, node_boxes, usecase_fan_connectors) = if is_usecase {
-        let hide_stereo = document.hide_options.contains("stereotype");
-        let uc_dims: Vec<(String, i32, i32)> = document
-            .nodes
-            .iter()
-            .map(|node| {
-                let key = node.alias.clone().unwrap_or_else(|| node.name.clone());
-                let (w, h) = usecase_node_dimensions(node, class_style.actor_style, hide_stereo);
-                (key, w, h)
-            })
-            .collect();
-        let uc_res = run_usecase_layout(
-            document,
-            &uc_dims,
-            margin_x,
-            margin_top,
-            title_block_height,
-            header_height,
-        );
-        (uc_res.gl_result, uc_res.node_boxes, uc_res.fan_connectors)
-    } else {
-        let (gl, boxes) = class_run_layout(
-            document,
-            &node_heights,
-            node_width,
-            col_count,
-            col_gap,
-            row_gap,
-            margin_x,
-            margin_top,
-            title_block_height,
-            group_top_reserve,
-            header_height,
-        );
-        (gl, boxes, Vec::new())
-    };
+    let (gl_result_class, node_boxes, usecase_fan_connectors, usecase_label_overrides) =
+        if is_usecase {
+            let hide_stereo = document.hide_options.contains("stereotype");
+            let uc_dims: Vec<(String, i32, i32)> = document
+                .nodes
+                .iter()
+                .map(|node| {
+                    let key = node.alias.clone().unwrap_or_else(|| node.name.clone());
+                    let (w, h) =
+                        usecase_node_dimensions(node, class_style.actor_style, hide_stereo);
+                    (key, w, h)
+                })
+                .collect();
+            let uc_res = run_usecase_layout(
+                document,
+                &uc_dims,
+                margin_x,
+                margin_top,
+                title_block_height,
+                header_height,
+            );
+            (
+                uc_res.gl_result,
+                uc_res.node_boxes,
+                uc_res.fan_connectors,
+                uc_res.label_overrides,
+            )
+        } else {
+            let (gl, boxes) = class_run_layout(
+                document,
+                &node_heights,
+                node_width,
+                col_count,
+                col_gap,
+                row_gap,
+                margin_x,
+                margin_top,
+                title_block_height,
+                group_top_reserve,
+                header_height,
+            );
+            (gl, boxes, Vec::new(), std::collections::BTreeMap::new())
+        };
     // ── Canvas dimensions from layout result ──────────────────────────────────
     let canvas = class_compute_canvas(
         &node_boxes,
@@ -485,7 +492,7 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     // skip source/target inward compression and anchor labels directly on their
     // own routed segment midpoints.
     let label_override = if is_usecase {
-        std::collections::BTreeMap::new()
+        usecase_label_overrides
     } else {
         class_build_label_overrides(
             &document.relations,
@@ -520,6 +527,12 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         }
     }
 
+    // For usecase diagrams, paint group frames first so tinted boundary fills
+    // stay strictly behind edges, edge labels, and nodes.
+    if is_usecase {
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes, true);
+    }
+
     // Usecase actor fan-out is handled directly by `usecase::run_usecase_layout`,
     // which emits fanned polyline endpoints plus clean orthogonal fan manifolds.
     for fc in &usecase_fan_connectors {
@@ -549,11 +562,8 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     // #1292: Compute group-frame rects for usecase diagrams so label placement
     // avoids frame header bands.
     let group_frame_rects: Vec<_> = if is_usecase {
-        group_frames
-            .iter()
-            .filter_map(|gf| {
-                class_group_frame_rect_min_header(gf, max_group_depth, &node_boxes, true)
-            })
+        compute_group_frame_rects(&group_frames, max_group_depth, &node_boxes, true)
+            .into_values()
             .collect()
     } else {
         Vec::new()
@@ -584,13 +594,9 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
 
     // Render group frames (together/package/namespace) BEFORE nodes so node
     // rectangles visually sit on top of the frame borders.
-    render_class_group_frames(
-        &mut out,
-        &group_frames,
-        max_group_depth,
-        &node_boxes,
-        is_usecase,
-    );
+    if !is_usecase {
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes, false);
+    }
 
     // Render nodes
     for node in &document.nodes {

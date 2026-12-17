@@ -16,7 +16,7 @@ pub(super) fn layout_unframed_usecase(
     actor_children: &BTreeMap<String, Vec<String>>,
     actor_parent: &BTreeMap<String, String>,
     actor_targets: &BTreeMap<String, Vec<String>>,
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
     margin_x: i32,
     content_top_y: i32,
     positions: &mut BTreeMap<String, (i32, i32)>,
@@ -110,8 +110,8 @@ pub(super) fn layout_unframed_usecase(
     // Place non-actor ranks centered horizontally.
     let col_gap = 44;
     let has_labeled_between = |r: usize| -> bool {
-        non_actor_edges.iter().any(|(u, v, has_lbl)| {
-            *has_lbl && ranks.get(u).copied() == Some(r) && ranks.get(v).copied() == Some(r + 1)
+        non_actor_edges.iter().any(|(u, v, lbl_px)| {
+            *lbl_px > 0 && ranks.get(u).copied() == Some(r) && ranks.get(v).copied() == Some(r + 1)
         })
     };
     let rank_widths: BTreeMap<usize, i32> = rank_nodes

@@ -77,6 +77,91 @@ pub(super) fn class_group_frame_rect_min_header(
     })
 }
 
+/// Compute rendered rectangles for all `group_frames`.
+///
+/// When `enforce_header_min_width` is `false` (class/object/C4), each group's
+/// rectangle is computed directly from its member `node_boxes` (preserving
+/// existing layouts byte-identically).
+///
+/// When `enforce_header_min_width` is `true` (usecase boundaries), rectangles
+/// are computed bottom-up from deepest nesting depth to depth 0 so every parent
+/// frame strictly encloses all of its child sub-frames (even when a child frame
+/// expands horizontally to fit a long header title) with comfortable padding.
+pub(super) fn compute_group_frame_rects(
+    group_frames: &[RenderGroupFrame],
+    max_group_depth: usize,
+    node_boxes: &std::collections::BTreeMap<String, ClassNodeBox>,
+    enforce_header_min_width: bool,
+) -> std::collections::BTreeMap<String, ClassGroupFrameRect> {
+    let mut rects: std::collections::BTreeMap<String, ClassGroupFrameRect> =
+        std::collections::BTreeMap::new();
+    if !enforce_header_min_width {
+        for group in group_frames {
+            if let Some(rect) =
+                class_group_frame_rect_min_header(group, max_group_depth, node_boxes, false)
+            {
+                rects.insert(group.scope.clone(), rect);
+            }
+        }
+        return rects;
+    }
+
+    // Process deepest nested frames first so parent frames can expand around
+    // their actual child frame rects (including long child header tabs).
+    let mut order: Vec<&RenderGroupFrame> = group_frames.iter().collect();
+    order.sort_by(|a, b| {
+        b.depth
+            .cmp(&a.depth)
+            .then_with(|| a.scope.as_str().cmp(b.scope.as_str()))
+    });
+
+    for group in order {
+        let Some(mut rect) =
+            class_group_frame_rect_min_header(group, max_group_depth, node_boxes, true)
+        else {
+            continue;
+        };
+        let mut x0 = rect.x;
+        let mut y0 = rect.y;
+        let mut x1 = rect.x + rect.w;
+        let mut y1 = rect.y + rect.h;
+
+        let prefix = format!("{}::", group.scope);
+        for child in group_frames {
+            if child.depth != group.depth + 1 {
+                continue;
+            }
+            let Some(rest) = child.scope.strip_prefix(&prefix) else {
+                continue;
+            };
+            if rest.contains("::") {
+                continue;
+            }
+            if let Some(ch_rect) = rects.get(&child.scope) {
+                x0 = x0.min(ch_rect.x - CLASS_GROUP_DEPTH_OUTSET);
+                x1 = x1.max(ch_rect.x + ch_rect.w + CLASS_GROUP_DEPTH_OUTSET);
+                y0 = y0.min(ch_rect.y - CLASS_GROUP_TAB_HEIGHT - 12);
+                y1 = y1.max(ch_rect.y + ch_rect.h + CLASS_GROUP_DEPTH_OUTSET);
+            }
+        }
+
+        let min_header_w = ((group.display_label().chars().count() as i32) * 8 + 32).max(80);
+        let cur_w = x1 - x0;
+        if cur_w < min_header_w {
+            let extra = min_header_w - cur_w;
+            x0 -= extra / 2;
+            x1 = x0 + min_header_w;
+        }
+        rect.x = x0;
+        rect.y = y0;
+        rect.w = x1 - x0;
+        rect.h = y1 - y0;
+        rects.insert(group.scope.clone(), rect);
+    }
+
+    rects
+}
+
 /// Render the group/package/namespace frames for a class diagram.
 ///
 /// Draws labeled frame rectangles (with optional tab headers) behind all node
@@ -88,13 +173,14 @@ pub(super) fn render_class_group_frames(
     node_boxes: &std::collections::BTreeMap<String, ClassNodeBox>,
     enforce_header_min_width: bool,
 ) {
+    let rects = compute_group_frame_rects(
+        group_frames,
+        max_group_depth,
+        node_boxes,
+        enforce_header_min_width,
+    );
     for group in group_frames {
-        let Some(rect) = class_group_frame_rect_min_header(
-            group,
-            max_group_depth,
-            node_boxes,
-            enforce_header_min_width,
-        ) else {
+        let Some(&rect) = rects.get(&group.scope) else {
             continue;
         };
         let fx = rect.x;
@@ -104,9 +190,18 @@ pub(super) fn render_class_group_frames(
 
         let group_label = group.display_label();
         let uses_tab_header = matches!(group.kind.as_str(), "rectangle" | "package");
+        let frame_fill = group
+            .fill_color
+            .as_deref()
+            .and_then(|c| {
+                let token = c.trim_start_matches('#');
+                crate::theme::color::parse_color_value(token)
+                    .or_else(|| crate::theme::color::parse_color_value(c))
+            })
+            .unwrap_or_else(|| "none".to_string());
 
         out.push_str(&format!(
-            "<rect class=\"uml-group-frame\" data-uml-group=\"{}\" x=\"{fx}\" y=\"{fy}\" width=\"{fw}\" height=\"{fh}\" rx=\"6\" ry=\"6\" fill=\"none\" stroke=\"#6366f1\" stroke-width=\"1.5\" stroke-dasharray=\"5 3\"/>",
+            "<rect class=\"uml-group-frame\" data-uml-group=\"{}\" x=\"{fx}\" y=\"{fy}\" width=\"{fw}\" height=\"{fh}\" rx=\"6\" ry=\"6\" fill=\"{frame_fill}\" stroke=\"#6366f1\" stroke-width=\"1.5\" stroke-dasharray=\"5 3\"/>",
             escape_text(&group.scope)
         ));
         if uses_tab_header {
@@ -149,6 +244,7 @@ pub(super) struct RenderGroupFrame {
     pub(super) scope: String,
     pub(super) member_ids: Vec<String>,
     pub(super) depth: usize,
+    pub(super) fill_color: Option<String>,
 }
 
 impl RenderGroupFrame {
@@ -173,6 +269,9 @@ pub(super) fn collect_render_group_frames(groups: &[FamilyGroup]) -> Vec<RenderG
     let mut frames: std::collections::BTreeMap<String, RenderGroupFrame> =
         std::collections::BTreeMap::new();
 
+    // Pass 1: register all explicit `FamilyGroup` declarations first (keyed by
+    // full scope) so nested `rectangle` / colored blocks preserve their exact
+    // `kind`, short display `label`, and inline `fill_color`.
     for group in groups {
         let explicit_scope = group
             .label
@@ -180,20 +279,38 @@ pub(super) fn collect_render_group_frames(groups: &[FamilyGroup]) -> Vec<RenderG
             .filter(|label| !label.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| group.kind.clone());
-        if !group.member_ids.is_empty() {
-            let scope = explicit_scope;
-            let depth = scope.split("::").filter(|part| !part.is_empty()).count();
-            let key = format!("{}\x1f{}", group.kind, scope);
-            let entry = frames.entry(key).or_insert_with(|| RenderGroupFrame {
-                kind: group.kind.clone(),
-                label: group.label.clone(),
-                scope: scope.clone(),
-                member_ids: Vec::new(),
-                depth: depth.saturating_sub(1),
-            });
-            entry.member_ids.extend(group.member_ids.iter().cloned());
+        if group.member_ids.is_empty() {
+            continue;
         }
+        let parts: Vec<&str> = explicit_scope
+            .split("::")
+            .filter(|part| !part.is_empty())
+            .collect();
+        let depth = parts.len().saturating_sub(1);
+        let leaf_label = if group.label.as_deref().is_some_and(|l| !l.is_empty()) {
+            parts.last().map(|s| (*s).to_string())
+        } else {
+            None
+        };
+        let entry = frames
+            .entry(explicit_scope.clone())
+            .or_insert_with(|| RenderGroupFrame {
+                kind: group.kind.clone(),
+                label: leaf_label,
+                scope: explicit_scope.clone(),
+                member_ids: Vec::new(),
+                depth,
+                fill_color: group.fill_color.clone(),
+            });
+        if entry.fill_color.is_none() && group.fill_color.is_some() {
+            entry.fill_color = group.fill_color.clone();
+        }
+        entry.member_ids.extend(group.member_ids.iter().cloned());
+    }
 
+    // Pass 2: synthesize any intermediate ancestor frames implied by `::`-scoped
+    // member IDs without overwriting explicit nested group metadata from Pass 1.
+    for group in groups {
         for member_id in &group.member_ids {
             let node_id = member_id
                 .split('\t')
@@ -212,15 +329,17 @@ pub(super) fn collect_render_group_frames(groups: &[FamilyGroup]) -> Vec<RenderG
             }
             for prefix_len in 1..parts.len() {
                 let scope = parts[..prefix_len].join("::");
-                let key = format!("{}\x1f{}", group.kind, scope);
                 let label = parts.get(prefix_len - 1).map(|value| (*value).to_string());
-                let entry = frames.entry(key).or_insert_with(|| RenderGroupFrame {
-                    kind: group.kind.clone(),
-                    label,
-                    scope: scope.clone(),
-                    member_ids: Vec::new(),
-                    depth: prefix_len.saturating_sub(1),
-                });
+                let entry = frames
+                    .entry(scope.clone())
+                    .or_insert_with(|| RenderGroupFrame {
+                        kind: group.kind.clone(),
+                        label,
+                        scope: scope.clone(),
+                        member_ids: Vec::new(),
+                        depth: prefix_len.saturating_sub(1),
+                        fill_color: None,
+                    });
                 entry.member_ids.push(node_id.to_string());
             }
         }

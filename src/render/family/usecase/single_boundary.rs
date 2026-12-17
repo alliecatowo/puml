@@ -20,7 +20,7 @@ pub(super) fn layout_single_boundary_banded(
     actor_parent: &BTreeMap<String, String>,
     actor_targets: &BTreeMap<String, Vec<String>>,
     target_actors: &BTreeMap<String, Vec<String>>,
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
     margin_x: i32,
     content_top_y: i32,
     positions: &mut BTreeMap<String, (i32, i32)>,
@@ -238,8 +238,8 @@ pub(super) fn layout_single_boundary_banded(
 
             // Check if next node in this band shares a labeled edge with this node.
             let next_labeled = nodes.get(ri + 1).is_some_and(|next_id| {
-                non_actor_edges.iter().any(|(u, v, has_lbl)| {
-                    *has_lbl && ((u == id && v == next_id) || (u == next_id && v == id))
+                non_actor_edges.iter().any(|(u, v, lbl_px)| {
+                    *lbl_px > 0 && ((u == id && v == next_id) || (u == next_id && v == id))
                 })
             });
             let row_gap = if next_labeled { 64 } else { 32 };

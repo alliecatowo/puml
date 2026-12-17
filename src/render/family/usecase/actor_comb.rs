@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::render_core::{Rect, RouteChannel};
 
-use super::routing::{dedup_collinear_pts, to_f64_pts, COMB_LANE_STEP};
+use super::routing::{
+    col_center_x, dedup_collinear_pts, nested_step_y, route_side_comb_entry, to_f64_pts,
+    COMB_LANE_STEP,
+};
 use super::types::{ActorUsecaseRel, CombSide, UsecaseFanConnector, UsecaseRouteInput};
-
-const ACTOR_FAN_STEP_Y: i32 = 10;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn route_actor_fans(
@@ -353,9 +354,6 @@ pub(super) fn route_actor_fans(
                     if side_has_cross_left.contains(&pe.target_id)
                         && !top_port_used.contains(&pe.target_id)
                     {
-                        // Target's left port hosts a cross-boundary edge: route
-                        // into the inter-row gap immediately above target and
-                        // drop into target's TOP edge cleanly!
                         let approach_y = tbox.y - 14;
                         let top_x = (t_cx - 14).max(tbox.x + 18);
                         top_port_used.insert(pe.target_id.clone());
@@ -368,13 +366,17 @@ pub(super) fn route_actor_fans(
                             (top_x, tbox.y),
                         ]
                     } else {
-                        vec![
+                        route_side_comb_entry(
+                            input,
+                            &pe.target_id,
+                            pe.col_idx,
+                            true,
                             start_pt,
-                            (start_x, step_y),
-                            (lane_x, step_y),
-                            (lane_x, t_cy),
-                            (tbox.x, t_cy),
-                        ]
+                            step_y,
+                            lane_x,
+                            tbox,
+                            right_lanes_used,
+                        )
                     }
                 }
                 Approach::Right => {
@@ -399,9 +401,6 @@ pub(super) fn route_actor_fans(
                     if side_has_cross_right.contains(&pe.target_id)
                         && !top_port_used.contains(&pe.target_id)
                     {
-                        // Target's right port hosts a cross-boundary edge (e.g.
-                        // Send SLA Alert -> Escalate Issue): turn left above the
-                        // oval and drop into target's TOP edge with zero crossings!
                         let approach_y = tbox.y - 14;
                         let top_x = (t_cx + 14).min(tbox.x + tbox.w - 18);
                         top_port_used.insert(pe.target_id.clone());
@@ -414,13 +413,17 @@ pub(super) fn route_actor_fans(
                             (top_x, tbox.y),
                         ]
                     } else {
-                        vec![
+                        route_side_comb_entry(
+                            input,
+                            &pe.target_id,
+                            pe.col_idx,
+                            false,
                             start_pt,
-                            (start_x, step_y),
-                            (lane_x, step_y),
-                            (lane_x, t_cy),
-                            (tbox.x + tbox.w, t_cy),
-                        ]
+                            step_y,
+                            lane_x,
+                            tbox,
+                            left_lanes_used,
+                        )
                     }
                 }
                 Approach::CrossBandLeft | Approach::CrossBandRight => {
@@ -507,38 +510,5 @@ pub(super) fn route_actor_fans(
         ch.owner_edge_ids = actor_channel_edges;
         ch.spacing = COMB_LANE_STEP as f64;
         route_channels.insert(ch.id.clone(), ch);
-    }
-}
-
-/// Compute strictly monotonic horizontal bend y inside `[top, bottom]` for
-/// nested comb edges (`idx = 0` gets highest `y`, `idx = total - 1` gets lowest).
-fn nested_step_y(top: i32, bottom: i32, idx: usize, total: usize) -> i32 {
-    if total <= 1 || bottom <= top {
-        return bottom.max(top);
-    }
-    let span = bottom - top;
-    let step = (span / (total as i32)).clamp(6, ACTOR_FAN_STEP_Y);
-    let used = step * (total as i32 - 1);
-    let start = bottom - used;
-    (start + idx as i32 * step).clamp(top, bottom)
-}
-
-fn col_center_x(input: &UsecaseRouteInput<'_>, col_idx: usize) -> Option<i32> {
-    let meta = input.columns.get(col_idx)?;
-    if let Some(fr) = meta.frame_rect {
-        return Some(fr.x + fr.w / 2);
-    }
-    let mut min_x = i32::MAX;
-    let mut max_x = i32::MIN;
-    for nid in &meta.node_order {
-        if let Some(bx) = input.node_boxes.get(nid) {
-            min_x = min_x.min(bx.x);
-            max_x = max_x.max(bx.x + bx.w);
-        }
-    }
-    if min_x <= max_x {
-        Some((min_x + max_x) / 2)
-    } else {
-        None
     }
 }

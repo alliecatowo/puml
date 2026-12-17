@@ -1,6 +1,8 @@
 mod actor_comb;
+mod labels;
 mod link_routing;
 mod multi_boundary;
+mod nested;
 mod ordering;
 mod routing;
 mod single_boundary;
@@ -12,18 +14,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{FamilyDocument, FamilyNodeKind};
 use crate::render::graph_layout::{EdgeSpec, GraphLayout, NodeSize};
-use crate::render::relation::normalize_relation_endpoints;
+use crate::render::relation::{normalize_relation_endpoints, usecase_dependency_label};
 
+use self::labels::place_usecase_edge_labels;
 use self::multi_boundary::layout_multi_boundary;
-use self::ordering::count_comb_targets_in_col;
-use self::routing::{is_actor_node_kind, relation_triangle_parent_child, route_usecase_edges};
+use self::routing::{
+    is_actor_node_kind, refine_column_route_meta, relation_triangle_parent_child,
+    route_usecase_edges,
+};
 use self::single_boundary::layout_single_boundary_banded;
-use self::types::{ColumnRouteMeta, CombSide, UsecaseRouteInput};
+use self::types::{ColumnRouteMeta, UsecaseRouteInput};
 use self::unframed::layout_unframed_usecase;
 use super::class_types::ClassNodeBox;
 use super::group_frames::{
-    class_group_frame_rect_min_header, collect_render_group_frames, ClassGroupFrameRect,
-    RenderGroupFrame,
+    collect_render_group_frames, compute_group_frame_rects, RenderGroupFrame,
+    CLASS_GROUP_LABEL_GAP, CLASS_GROUP_TAB_HEIGHT,
 };
 
 pub(in crate::render::family) use self::sizing::usecase_node_dimensions;
@@ -33,6 +38,7 @@ pub(in crate::render::family) struct UsecaseLayoutResult {
     pub(in crate::render::family) gl_result: GraphLayout,
     pub(in crate::render::family) node_boxes: BTreeMap<String, ClassNodeBox>,
     pub(in crate::render::family) fan_connectors: Vec<UsecaseFanConnector>,
+    pub(in crate::render::family) label_overrides: BTreeMap<usize, (i32, i32)>,
 }
 
 /// Run the dedicated hierarchical + boundary-aware layout and planar edge
@@ -181,7 +187,7 @@ pub(in crate::render::family) fn run_usecase_layout(
     let mut actor_parent: BTreeMap<String, String> = BTreeMap::new();
     let mut actor_targets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut target_actors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut non_actor_edges: Vec<(String, String, bool)> = Vec::new();
+    let mut non_actor_edges: Vec<(String, String, i32)> = Vec::new();
 
     for (rel_idx, rel) in document.relations.iter().enumerate() {
         let Some(e) = gl_edges.get(rel_idx) else {
@@ -227,8 +233,19 @@ pub(in crate::render::family) fn run_usecase_layout(
                 .push(e.to.clone());
             continue;
         }
-        let has_label = rel.label.is_some() || rel.stereotype.is_some();
-        non_actor_edges.push((e.from.clone(), e.to.clone(), has_label));
+        let display_lbl = usecase_dependency_label(rel.label.as_deref())
+            .or_else(|| usecase_dependency_label(rel.stereotype.as_deref()))
+            .or(rel.label.as_deref())
+            .or(rel.stereotype.as_deref());
+        let lbl_px = display_lbl
+            .map(|s| {
+                s.lines()
+                    .map(|l| l.chars().count() as i32 * 7)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        non_actor_edges.push((e.from.clone(), e.to.clone(), lbl_px));
     }
 
     let has_actor_gen = !actor_parent.is_empty();
@@ -259,6 +276,7 @@ pub(in crate::render::family) fn run_usecase_layout(
             &mut columns,
         );
     } else if top_frames.len() == 1
+        && max_group_depth == 0
         && !external_actors.is_empty()
         && (has_actor_gen || external_actors.len() >= 2)
     {
@@ -308,13 +326,46 @@ pub(in crate::render::family) fn run_usecase_layout(
         frame_top_y = Some(f_top);
     }
 
+    // Safety invariant: guarantee every declared node has a distinct, non-overlapping
+    // entry in `positions`, `node_col`, and `node_row` so `node_boxes` and
+    // `gl_result.scene.nodes` can never omit or stack a node on a fallback coordinate.
+    let missing_nodes: Vec<String> = decl_order
+        .iter()
+        .filter(|id| !positions.contains_key(*id))
+        .cloned()
+        .collect();
+    debug_assert!(
+        missing_nodes.is_empty(),
+        "usecase layout left nodes unplaced: {missing_nodes:?}"
+    );
+    if !missing_nodes.is_empty() {
+        let mut fx = positions
+            .iter()
+            .map(|(id, &(x, _))| x + dim_map.get(id).map_or(120, |d| d.0))
+            .max()
+            .unwrap_or(margin_x)
+            + 56;
+        let mut fy = content_top_y + 24;
+        let fallback_col = columns.len();
+        for (ri, id) in missing_nodes.iter().enumerate() {
+            let (w, h) = dim_map.get(id).copied().unwrap_or((120, 46));
+            positions.insert(id.clone(), (fx, fy));
+            node_col.insert(id.clone(), fallback_col);
+            node_row.insert(id.clone(), ri);
+            fy += h + 32;
+            let _ = w;
+        }
+        fx = fx.max(margin_x);
+        let _ = fx;
+    }
+
     // Build `node_boxes` with primary, alias, and unscoped lookup keys.
     let mut node_boxes: BTreeMap<String, ClassNodeBox> = BTreeMap::new();
     for (node, (key, w, h)) in document.nodes.iter().zip(node_dims.iter()) {
         let (nx, ny) = positions
             .get(key)
             .copied()
-            .unwrap_or((margin_x, content_top_y));
+            .expect("every declared usecase node must be placed before building node_boxes");
         let nb = ClassNodeBox {
             x: nx,
             y: ny,
@@ -333,79 +384,28 @@ pub(in crate::render::family) fn run_usecase_layout(
         }
     }
 
-    // Attach exact rendered group frame rectangles to column route metadata
-    // and compute `group_bounds` for `GraphLayout` / `RenderScene`.
-    let mut group_bounds: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
-    let mut frame_by_scope: BTreeMap<String, ClassGroupFrameRect> = BTreeMap::new();
-    for gf in &group_frames {
-        if let Some(rect) =
-            class_group_frame_rect_min_header(gf, max_group_depth, &node_boxes, true)
-        {
-            group_bounds.insert(
-                gf.scope.clone(),
+    // Attach exact rendered group frame rectangles (with bottom-up nested child
+    // enclosure) to column route metadata and `group_bounds` / `RenderScene`.
+    let mut frame_by_scope =
+        compute_group_frame_rects(&group_frames, max_group_depth, &node_boxes, true);
+    let mut group_bounds: BTreeMap<String, (f64, f64, f64, f64)> = frame_by_scope
+        .iter()
+        .map(|(scope, rect)| {
+            (
+                scope.clone(),
                 (rect.x as f64, rect.y as f64, rect.w as f64, rect.h as f64),
-            );
-            frame_by_scope.insert(gf.scope.clone(), rect);
-        }
-    }
-    for col in &mut columns {
-        if let Some(first_node) = col.node_order.first() {
-            if let Some(scope) = node_outer_group.get(first_node) {
-                col.frame_rect = frame_by_scope.get(scope).copied();
-            }
-        }
-    }
-    // For multi-boundary frames, refine left/right lane base x from actual frame borders
-    // so comb corridors sit cleanly just outside the dashed frame borders!
-    if top_frames.len() >= 2 {
-        for col in &mut columns {
-            if let Some(fr) = col.frame_rect {
-                col.left_lane_base_x = fr.x - 16;
-                col.right_lane_base_x = fr.x + fr.w + 16;
-            }
-        }
-        // Recompute inter-column gap center x directly from adjacent frame borders.
-        for c in 0..columns.len().saturating_sub(1) {
-            if let (Some(left_fr), Some(right_fr)) =
-                (columns[c].frame_rect, columns[c + 1].frame_rect)
-            {
-                // If left frame has a right comb corridor in this gap, reserve
-                // room on the left side of the gap for it and center cross-edges
-                // cleanly in the remaining corridor!
-                let left_reserved = if columns[c].comb_side == CombSide::Right {
-                    let lanes = count_comb_targets_in_col(&columns[c], &actor_targets);
-                    16 + (lanes as i32) * 12 + 12
-                } else {
-                    0
-                };
-                let right_reserved = if columns[c + 1].comb_side == CombSide::Left {
-                    let lanes = count_comb_targets_in_col(&columns[c + 1], &actor_targets);
-                    16 + (lanes as i32) * 12 + 12
-                } else {
-                    0
-                };
-                let lo_x = left_fr.x + left_fr.w + left_reserved;
-                let hi_x = right_fr.x - right_reserved;
-                inter_col_gap_x.insert((c, c + 1), (lo_x + hi_x) / 2);
-            }
-        }
-    } else if top_frames.len() == 1 {
-        // In single-boundary mode, band 0's left comb sits cleanly OUTSIDE the
-        // frame's left border so it never touches the top-left header tab!
-        if let Some(fr) = frame_by_scope.get(&top_frames[0].scope).copied() {
-            frame_top_y = Some(fr.y);
-            if let Some(first_col) = columns.first_mut() {
-                if first_col.comb_side == CombSide::Left {
-                    first_col.left_lane_base_x = fr.x - 16;
-                }
-            }
-            if let Some(last_col) = columns.last_mut() {
-                if last_col.comb_side == CombSide::Right {
-                    last_col.right_lane_base_x = fr.x + fr.w + 16;
-                }
-            }
-        }
-    }
+            )
+        })
+        .collect();
+    refine_column_route_meta(
+        &top_frames,
+        &frame_by_scope,
+        &node_outer_group,
+        &actor_targets,
+        &mut columns,
+        &mut inter_col_gap_x,
+        &mut frame_top_y,
+    );
 
     let below_frames_y = frame_by_scope
         .values()
@@ -470,6 +470,9 @@ pub(in crate::render::family) fn run_usecase_layout(
         for bx in node_boxes.values_mut() {
             bx.x += shift_x;
         }
+        for fr in frame_by_scope.values_mut() {
+            fr.x += shift_x;
+        }
         for gb in group_bounds.values_mut() {
             gb.0 += shift_x as f64;
         }
@@ -488,6 +491,25 @@ pub(in crate::render::family) fn run_usecase_layout(
         }
     }
 
+    // Place edge labels cleanly off vertical strokes and clear of all nodes,
+    // frames, headers, and sibling labels.
+    let group_top_reserve = if group_frames.is_empty() {
+        0
+    } else {
+        ((max_group_depth as i32) + 1) * (CLASS_GROUP_TAB_HEIGHT + CLASS_GROUP_LABEL_GAP)
+    };
+    let canvas_margin_y = content_top_y + group_top_reserve;
+    let label_placement = place_usecase_edge_labels(
+        document,
+        &gl_edges,
+        &final_edge_paths,
+        &node_boxes,
+        &frame_by_scope,
+        &final_fan_connectors,
+        margin_x,
+        canvas_margin_y,
+    );
+
     let node_positions: BTreeMap<String, (f64, f64)> = positions
         .iter()
         .map(|(id, &(x, y))| (id.clone(), (x as f64, y as f64)))
@@ -504,6 +526,12 @@ pub(in crate::render::family) fn run_usecase_layout(
                 .flat_map(|pts| pts.iter().map(|(x, _)| *x as i32)),
         )
         .chain(final_fan_connectors.iter().map(|fc| fc.max_x))
+        .chain(
+            label_placement
+                .label_boxes
+                .values()
+                .map(|r| r.max_x().ceil() as i32 + 8),
+        )
         .max()
         .unwrap_or(margin_x + 200);
     let max_bottom = node_boxes
@@ -514,6 +542,12 @@ pub(in crate::render::family) fn run_usecase_layout(
             final_edge_paths
                 .values()
                 .flat_map(|pts| pts.iter().map(|(_, y)| *y as i32)),
+        )
+        .chain(
+            label_placement
+                .label_boxes
+                .values()
+                .map(|r| r.max_y().ceil() as i32 + 4),
         )
         .max()
         .unwrap_or(content_top_y + 100);
@@ -529,10 +563,20 @@ pub(in crate::render::family) fn run_usecase_layout(
         scene: Default::default(),
     };
     gl_result.rebuild_scene(&gl_nodes, &gl_edges);
+    // Sync placed edge label geometry into the typed `RenderScene` so geometry
+    // validation inspects the exact rendered label bounds.
+    for (edge_id, edge) in &mut gl_result.scene.edges {
+        if let Some(&bounds) = label_placement.label_boxes.get(edge_id) {
+            for lbl in &mut edge.labels {
+                lbl.bounds = bounds;
+            }
+        }
+    }
 
     UsecaseLayoutResult {
         gl_result,
         node_boxes,
         fan_connectors: final_fan_connectors,
+        label_overrides: label_placement.label_overrides,
     }
 }

@@ -133,7 +133,7 @@ pub(super) fn compute_actor_depths(
 
 pub(super) fn compute_dag_ranks(
     nodes: &[String],
-    edges: &[(String, String, bool)],
+    edges: &[(String, String, i32)],
 ) -> BTreeMap<String, usize> {
     let node_set: BTreeSet<&str> = nodes.iter().map(|s| s.as_str()).collect();
     let mut in_deg: BTreeMap<&str, usize> = nodes.iter().map(|s| (s.as_str(), 0)).collect();
@@ -177,7 +177,7 @@ pub(super) fn compute_dag_ranks(
 pub(super) fn order_sibling_boundaries<'a>(
     top_frames: &[&'a RenderGroupFrame],
     node_outer_group: &BTreeMap<String, String>,
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
 ) -> Vec<&'a RenderGroupFrame> {
     let n = top_frames.len();
     if n <= 1 {
@@ -232,7 +232,7 @@ pub(super) fn order_sibling_boundaries<'a>(
 /// by local DAG rank (so `<<extend>>` / `<<include>>` chains stay contiguous!).
 pub(super) fn order_band_stack_nodes(
     nodes: &[String],
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
     target_actors: &BTreeMap<String, Vec<String>>,
     band_actor: Option<&String>,
 ) -> Vec<String> {
@@ -300,7 +300,7 @@ pub(super) fn order_band_stack_nodes(
 /// comb corridor never crosses outgoing right edges!
 pub(super) fn order_boundary_column_nodes(
     nodes: &[String],
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
     node_cross_left: &BTreeSet<String>,
     node_cross_right: &BTreeSet<String>,
     is_middle_bridge: bool,
@@ -381,7 +381,8 @@ pub(super) fn order_boundary_column_nodes(
 /// slightly due to an intra-column labeled edge gap above one of them.
 pub(super) fn align_cross_boundary_row_ys(
     col_nodes_list: &[Vec<String>],
-    non_actor_edges: &[(String, String, bool)],
+    col_is_nested: &[bool],
+    non_actor_edges: &[(String, String, i32)],
     node_outer_group: &BTreeMap<String, String>,
     scope_to_col: &BTreeMap<&str, usize>,
     dim_map: &BTreeMap<String, (i32, i32)>,
@@ -404,6 +405,11 @@ pub(super) fn align_cross_boundary_row_ys(
             continue;
         };
         if c1.abs_diff(c2) != 1 {
+            continue;
+        }
+        if col_is_nested.get(c1).copied().unwrap_or(false)
+            || col_is_nested.get(c2).copied().unwrap_or(false)
+        {
             continue;
         }
         let (Some(&(_, r1)), Some(&(_, r2))) = (row_of.get(u.as_str()), row_of.get(v.as_str()))

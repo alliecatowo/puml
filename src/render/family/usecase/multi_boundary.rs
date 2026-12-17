@@ -4,6 +4,9 @@ use super::super::group_frames::{
     RenderGroupFrame, CLASS_GROUP_BASE_PAD, CLASS_GROUP_DEPTH_OUTSET, CLASS_GROUP_LABEL_GAP,
     CLASS_GROUP_TAB_HEIGHT,
 };
+use super::nested::{
+    direct_nonempty_children, measure_nested_group, place_nested_group, NestedGroupPlan,
+};
 use super::ordering::{
     align_cross_boundary_row_ys, compute_actor_depths, order_boundary_column_nodes,
     order_sibling_boundaries, place_external_actors_by_barycenter, planar_actor_order,
@@ -24,7 +27,7 @@ pub(super) fn layout_multi_boundary(
     actor_children: &BTreeMap<String, Vec<String>>,
     actor_parent: &BTreeMap<String, String>,
     actor_targets: &BTreeMap<String, Vec<String>>,
-    non_actor_edges: &[(String, String, bool)],
+    non_actor_edges: &[(String, String, i32)],
     margin_x: i32,
     content_top_y: i32,
     positions: &mut BTreeMap<String, (i32, i32)>,
@@ -51,7 +54,7 @@ pub(super) fn layout_multi_boundary(
     let mut node_cross_left: BTreeSet<String> = BTreeSet::new();
     let mut node_cross_right: BTreeSet<String> = BTreeSet::new();
 
-    for (u, v, has_lbl) in non_actor_edges {
+    for (u, v, lbl_px) in non_actor_edges {
         let cu = node_outer_group
             .get(u)
             .and_then(|s| scope_to_col.get(s.as_str()).copied());
@@ -73,7 +76,11 @@ pub(super) fn layout_multi_boundary(
                 }
                 if c1.abs_diff(c2) == 1 {
                     let key = (c1.min(c2), c1.max(c2));
-                    let w = if *has_lbl { 92 } else { 44 };
+                    let w = if *lbl_px > 0 {
+                        (*lbl_px + 60).max(*lbl_px * 2)
+                    } else {
+                        44
+                    };
                     gap_cross_label_w
                         .entry(key)
                         .and_modify(|prev| *prev = (*prev).max(w))
@@ -100,10 +107,14 @@ pub(super) fn layout_multi_boundary(
         col_comb_side.push(side);
     }
 
-    // Collect & order internal nodes for each boundary column.
+    // Collect & order internal nodes for each boundary column, and pre-measure
+    // recursive layout plans for any boundary containing nested child sub-frames.
+    let decl_set: BTreeSet<&str> = decl_order.iter().map(|s| s.as_str()).collect();
     let mut col_nodes_list: Vec<Vec<String>> = Vec::with_capacity(num_frames);
     let mut col_frame_widths: Vec<i32> = Vec::with_capacity(num_frames);
     let mut col_comb_lanes: Vec<usize> = Vec::with_capacity(num_frames);
+    let mut col_nested_plans: Vec<Option<NestedGroupPlan>> = Vec::with_capacity(num_frames);
+    let mut col_is_nested: Vec<bool> = Vec::with_capacity(num_frames);
 
     for (c, frame) in ordered_frames.iter().enumerate() {
         let mset: BTreeSet<&str> = frame.member_ids.iter().map(|s| s.as_str()).collect();
@@ -113,24 +124,43 @@ pub(super) fn layout_multi_boundary(
             .cloned()
             .collect();
 
-        let ordered = order_boundary_column_nodes(
-            &raw_members,
-            non_actor_edges,
-            &node_cross_left,
-            &node_cross_right,
-            has_left_cross[c] && has_right_cross[c],
-        );
+        let has_nested_children =
+            !direct_nonempty_children(frame, group_frames, &decl_set, external_actors).is_empty();
 
-        let depth_outset =
-            (max_group_depth.saturating_sub(frame.depth) as i32) * CLASS_GROUP_DEPTH_OUTSET;
-        let pad = CLASS_GROUP_BASE_PAD + depth_outset;
-        let min_header_w = ((frame.display_label().chars().count() as i32) * 8 + 32).max(80);
-        let max_node_w = ordered
-            .iter()
-            .map(|id| dim_map.get(id).map_or(120, |d| d.0))
-            .max()
-            .unwrap_or(120);
-        let frame_w = (max_node_w + pad * 2).max(min_header_w);
+        let (ordered, frame_w, nested_plan) = if has_nested_children {
+            let plan = measure_nested_group(
+                frame,
+                group_frames,
+                max_group_depth,
+                decl_order,
+                &decl_set,
+                dim_map,
+                external_actors,
+                non_actor_edges,
+            );
+            let fw = plan.frame_w;
+            (raw_members, fw, Some(plan))
+        } else {
+            let ordered = order_boundary_column_nodes(
+                &raw_members,
+                non_actor_edges,
+                &node_cross_left,
+                &node_cross_right,
+                has_left_cross[c] && has_right_cross[c],
+            );
+
+            let depth_outset =
+                (max_group_depth.saturating_sub(frame.depth) as i32) * CLASS_GROUP_DEPTH_OUTSET;
+            let pad = CLASS_GROUP_BASE_PAD + depth_outset;
+            let min_header_w = ((frame.display_label().chars().count() as i32) * 8 + 32).max(80);
+            let max_node_w = ordered
+                .iter()
+                .map(|id| dim_map.get(id).map_or(120, |d| d.0))
+                .max()
+                .unwrap_or(120);
+            let frame_w = (max_node_w + pad * 2).max(min_header_w);
+            (ordered, frame_w, None)
+        };
 
         // Count how many actor edges enter this column's comb.
         let lanes = actor_targets
@@ -142,6 +172,8 @@ pub(super) fn layout_multi_boundary(
         col_nodes_list.push(ordered);
         col_frame_widths.push(frame_w);
         col_comb_lanes.push(lanes);
+        col_is_nested.push(nested_plan.is_some());
+        col_nested_plans.push(nested_plan);
     }
 
     // Compute vertical starting coordinate of all sibling boundary frames.
@@ -182,76 +214,41 @@ pub(super) fn layout_multi_boundary(
         let label_header = CLASS_GROUP_TAB_HEIGHT + CLASS_GROUP_LABEL_GAP + depth_outset;
         let fw = col_frame_widths[c];
         let col_cx = cur_frame_x + fw / 2;
-
-        // Check if this top-level frame has nested child sub-frames (`depth > 0`).
-        let child_frames: Vec<&RenderGroupFrame> = group_frames
-            .iter()
-            .filter(|gf| {
-                gf.depth == frame.depth + 1 && gf.scope.starts_with(&format!("{}::", frame.scope))
-            })
-            .collect();
-
         let nodes = &col_nodes_list[c];
-        if child_frames.len() >= 2 {
-            // Lay out nested sibling sub-frames side-by-side inside this parent frame!
-            let inner_pad = CLASS_GROUP_BASE_PAD;
-            let inner_header = CLASS_GROUP_TAB_HEIGHT + CLASS_GROUP_LABEL_GAP;
-            let mut sub_x = cur_frame_x + pad + inner_pad;
-            let sub_y_start = computed_frame_top + pad + label_header + inner_pad + inner_header;
-            for sub in &child_frames {
-                let sub_set: BTreeSet<&str> = sub.member_ids.iter().map(|s| s.as_str()).collect();
-                let sub_nodes: Vec<String> = nodes
-                    .iter()
-                    .filter(|id| sub_set.contains(id.as_str()))
-                    .cloned()
-                    .collect();
-                let sub_w = sub_nodes
-                    .iter()
-                    .map(|id| dim_map.get(id).map_or(120, |d| d.0))
-                    .max()
-                    .unwrap_or(120)
-                    .max((sub.display_label().chars().count() as i32) * 8 + 24);
-                let sub_cx = sub_x + sub_w / 2;
-                let mut sy = sub_y_start;
-                for (ri, id) in sub_nodes.iter().enumerate() {
-                    let (w, h) = dim_map.get(id).copied().unwrap_or((120, 46));
-                    positions.insert(id.clone(), (sub_cx - w / 2, sy));
-                    node_col.insert(id.clone(), c);
-                    node_row.insert(id.clone(), ri);
-                    sy += h + 34;
-                }
-                sub_x += sub_w + inner_pad * 2 + 28;
+
+        if let Some(plan) = &col_nested_plans[c] {
+            // Lay out nested sub-frames (arbitrary depth) side-by-side and place
+            // all direct parent members cleanly below the tallest child sub-frame.
+            place_nested_group(
+                plan,
+                cur_frame_x,
+                computed_frame_top,
+                c,
+                dim_map,
+                non_actor_edges,
+                positions,
+                node_col,
+                node_row,
+            );
+        } else {
+            let mut cur_y = computed_frame_top + pad + label_header;
+            for (ri, id) in nodes.iter().enumerate() {
+                let (w, h) = dim_map.get(id).copied().unwrap_or((120, 46));
+                positions.insert(id.clone(), (col_cx - w / 2, cur_y));
+                node_col.insert(id.clone(), c);
+                node_row.insert(id.clone(), ri);
+
+                let next_labeled = nodes.get(ri + 1).is_some_and(|next_id| {
+                    non_actor_edges.iter().any(|(u, v, lbl_px)| {
+                        *lbl_px > 0 && ((u == id && v == next_id) || (u == next_id && v == id))
+                    })
+                });
+                // Keep row rhythm aligned across sibling boundaries so cross-boundary
+                // arrows can run straight horizontally while leaving clean breathing
+                // room for vertical intra-frame labels.
+                let row_gap = if next_labeled { 60 } else { 36 };
+                cur_y += h + row_gap;
             }
-            // Also place any direct members not in child frames below.
-            let nested_total_w = (sub_x - cur_frame_x).max(fw);
-            let actual_fw = nested_total_w;
-            columns.push(ColumnRouteMeta {
-                frame_rect: None,
-                node_order: nodes.clone(),
-                comb_side: col_comb_side[c],
-                left_lane_base_x: cur_frame_x - 16,
-                right_lane_base_x: cur_frame_x + actual_fw + 16,
-            });
-            cur_frame_x += actual_fw + 56;
-            continue;
-        }
-
-        let mut cur_y = computed_frame_top + pad + label_header;
-        for (ri, id) in nodes.iter().enumerate() {
-            let (w, h) = dim_map.get(id).copied().unwrap_or((120, 46));
-            positions.insert(id.clone(), (col_cx - w / 2, cur_y));
-            node_col.insert(id.clone(), c);
-            node_row.insert(id.clone(), ri);
-
-            let next_labeled = nodes.get(ri + 1).is_some_and(|next_id| {
-                non_actor_edges.iter().any(|(u, v, has_lbl)| {
-                    *has_lbl && ((u == id && v == next_id) || (u == next_id && v == id))
-                })
-            });
-            // Keep row rhythm aligned across sibling boundaries so cross-boundary
-            // arrows can run straight horizontally!
-            let row_gap = if next_labeled { 52 } else { 36 };
-            cur_y += h + row_gap;
         }
 
         columns.push(ColumnRouteMeta {
@@ -292,6 +289,7 @@ pub(super) fn layout_multi_boundary(
     // is crisp and horizontal!).
     align_cross_boundary_row_ys(
         &col_nodes_list,
+        &col_is_nested,
         non_actor_edges,
         node_outer_group,
         &scope_to_col,

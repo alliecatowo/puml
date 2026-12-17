@@ -12,12 +12,14 @@ use puml::model::{FamilyNodeKind, NormalizedDocument};
 use puml::render_core::GeometryIssue;
 use roxmltree::Document;
 
+const USECASE_01: &str = include_str!("../docs/examples/usecase/01_basic.puml");
 const USECASE_02: &str = include_str!("../docs/examples/usecase/02_with_actors.puml");
 const USECASE_03: &str = include_str!("../docs/examples/usecase/03_extends_includes.puml");
 const USECASE_04: &str = include_str!("../docs/examples/usecase/04_with_packages.puml");
 const USECASE_05: &str =
     include_str!("../docs/examples/usecase/05_actor_generalization_system_boundary.puml");
 const USECASE_06: &str = include_str!("../docs/examples/usecase/06_multi_system_boundary.puml");
+const USECASE_07: &str = include_str!("../docs/examples/usecase/07_business_variants.puml");
 const USECASE_08: &str = include_str!("../docs/examples/usecase/08_inline_element_style.puml");
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,14 @@ struct FrameRect {
     y: f64,
     w: f64,
     h: f64,
+    fill: String,
+}
+
+#[derive(Debug, Clone)]
+struct EdgeLabelGeom {
+    x: f64,
+    y: f64,
+    text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -71,10 +81,142 @@ fn parse_frames(svg: &str) -> Vec<FrameRect> {
                 .attribute("height")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0);
-            frames.push(FrameRect { group, x, y, w, h });
+            let fill = node.attribute("fill").unwrap_or("").to_string();
+            frames.push(FrameRect {
+                group,
+                x,
+                y,
+                w,
+                h,
+                fill,
+            });
         }
     }
     frames
+}
+
+fn parse_edge_labels(svg: &str) -> Vec<EdgeLabelGeom> {
+    let doc = Document::parse(svg).expect("valid SVG");
+    let mut labels = Vec::new();
+    for node in doc.descendants() {
+        if node.tag_name().name() != "text" {
+            continue;
+        }
+        let cls = node.attribute("class").unwrap_or("");
+        if !cls.contains("uml-edge-label") {
+            continue;
+        }
+        let x = node
+            .attribute("x")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let y = node
+            .attribute("y")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0.0);
+        let text: String = node
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if !text.is_empty() {
+            labels.push(EdgeLabelGeom { x, y, text });
+        }
+    }
+    labels
+}
+
+fn frame_encloses(parent: &FrameRect, child: &FrameRect, min_margin: f64) -> bool {
+    child.x >= parent.x + min_margin
+        && child.x + child.w <= parent.x + parent.w - min_margin
+        && child.y >= parent.y + 24.0
+        && child.y + child.h <= parent.y + parent.h - min_margin
+}
+
+fn ellipse_inside_frame(el: &EllipseGeom, frame: &FrameRect) -> bool {
+    (el.cx - el.rx) >= frame.x
+        && (el.cx + el.rx) <= frame.x + frame.w
+        && (el.cy - el.ry) >= frame.y + 24.0
+        && (el.cy + el.ry) <= frame.y + frame.h
+}
+
+fn ellipse_outside_frame(el: &EllipseGeom, frame: &FrameRect) -> bool {
+    (el.cx + el.rx) <= frame.x
+        || (el.cx - el.rx) >= frame.x + frame.w
+        || (el.cy + el.ry) <= frame.y
+        || (el.cy - el.ry) >= frame.y + frame.h
+}
+
+fn assert_no_stroke_through_edge_labels(name: &str, svg: &str) {
+    let edges = parse_edges(svg);
+    let labels = parse_edge_labels(svg);
+    let (w, h) = parse_svg_size(svg);
+    for lbl in &labels {
+        // Conservative monospace 11px half-width (7 px/char -> 3.5 px half).
+        let half_w = (lbl.text.chars().count() as f64) * 3.5;
+        let x0 = lbl.x - half_w;
+        let x1 = lbl.x + half_w;
+        let y0 = lbl.y - 10.0;
+        let y1 = lbl.y + 2.0;
+        assert!(
+            x0 >= 0.0 && x1 <= w && y0 >= 0.0 && y1 <= h,
+            "{name}: label '{}' at ({}, {}) escapes SVG bounds {w}x{h}",
+            lbl.text,
+            lbl.x,
+            lbl.y
+        );
+        for edge in &edges {
+            for seg in edge.points.windows(2) {
+                let (ax, ay) = seg[0];
+                let (bx, by) = seg[1];
+                let intersects = if (ax - bx).abs() < 1e-6 {
+                    let ymin = ay.min(by);
+                    let ymax = ay.max(by);
+                    ax >= x0 - 1.0 && ax <= x1 + 1.0 && ymax >= y0 && ymin <= y1
+                } else if (ay - by).abs() < 1e-6 {
+                    let xmin = ax.min(bx);
+                    let xmax = ax.max(bx);
+                    ay >= y0 - 1.0 && ay <= y1 + 1.0 && xmax >= x0 && xmin <= x1
+                } else {
+                    (0..=16).any(|k| {
+                        let t = k as f64 / 16.0;
+                        let px = ax + (bx - ax) * t;
+                        let py = ay + (by - ay) * t;
+                        px >= x0 - 1.0 && px <= x1 + 1.0 && py >= y0 - 1.0 && py <= y1 + 1.0
+                    })
+                };
+                assert!(
+                    !intersects,
+                    "{name}: edge {}->{} segment {:?}->{:?} runs through label '{}' bbox [{x0:.1}..{x1:.1}, {y0:.1}..{y1:.1}]",
+                    edge.from,
+                    edge.to,
+                    seg[0],
+                    seg[1],
+                    lbl.text
+                );
+            }
+        }
+    }
+    // Also ensure no two edge labels overlap each other.
+    for i in 0..labels.len() {
+        for j in (i + 1)..labels.len() {
+            let a = &labels[i];
+            let b = &labels[j];
+            let ahw = (a.text.chars().count() as f64) * 3.5;
+            let bhw = (b.text.chars().count() as f64) * 3.5;
+            let overlap = (a.x + ahw) > (b.x - bhw)
+                && (b.x + bhw) > (a.x - ahw)
+                && (a.y + 2.0) > (b.y - 10.0)
+                && (b.y + 2.0) > (a.y - 10.0);
+            assert!(
+                !overlap,
+                "{name}: edge labels '{}' ({},{}) and '{}' ({},{}) overlap",
+                a.text, a.x, a.y, b.text, b.x, b.y
+            );
+        }
+    }
 }
 
 fn parse_edges(svg: &str) -> Vec<EdgeGeom> {
@@ -687,45 +829,72 @@ Rectangle "Identity Gateway" as IDG #AliceBlue {
   Auth ..> Ref : includes
 }
 
-package "Operations" {
-  rectangle "Orders" {
+package "Operations" #HoneyDew {
+  rectangle "Orders" #LightBlue {
     :Order Clerk: as Clerk
     usecase "Create Order" as Ord
   }
-  rectangle "Shipping" {
+  rectangle "Shipping" #MistyRose {
     usecase "Dispatch Parcel" as Ship
   }
+  usecase "Audit Operations" as Aud
+  usecase "Close Shift" as Close
 }
 
 Base --> Auth
 Power --> Ord
 Power --> Ship
+Power --> Aud
 Ord ..> Ship : triggers
+Ord ..> Aud : logs
+Aud ..> Close : finalizes
 @enduml"#;
 
     let doc = puml::parser::parse(src).expect("nested/styled usecase should parse");
-    let rect_group = doc
+    let groups_in_ast: Vec<(String, Option<String>, Option<String>)> = doc
         .statements
         .iter()
-        .find_map(|s| match &s.kind {
+        .filter_map(|s| match &s.kind {
             StatementKind::ClassGroup {
                 kind,
                 label,
                 fill_color,
                 ..
-            } if kind == "rectangle" => Some((label.clone(), fill_color.clone())),
+            } => Some((kind.clone(), label.clone(), fill_color.clone())),
             _ => None,
         })
-        .expect("Rectangle block should parse as ClassGroup");
-    assert_eq!(
-        rect_group.0.as_deref(),
-        Some("Identity Gateway"),
-        "rectangle alias/color must not leak into display label"
+        .collect();
+    assert!(
+        groups_in_ast.iter().any(|(k, l, c)| {
+            k == "rectangle"
+                && l.as_deref() == Some("Identity Gateway")
+                && c.as_deref() == Some("#AliceBlue")
+        }),
+        "top-level Rectangle label/color must be preserved; got {groups_in_ast:?}"
     );
-    assert_eq!(
-        rect_group.1.as_deref(),
-        Some("#AliceBlue"),
-        "rectangle inline fill color must be preserved"
+    assert!(
+        groups_in_ast.iter().any(|(k, l, c)| {
+            k == "package"
+                && l.as_deref() == Some("Operations")
+                && c.as_deref() == Some("#HoneyDew")
+        }),
+        "top-level package fill color must be preserved; got {groups_in_ast:?}"
+    );
+    assert!(
+        groups_in_ast.iter().any(|(k, l, c)| {
+            k == "rectangle"
+                && l.as_deref() == Some("Operations::Orders")
+                && c.as_deref() == Some("#LightBlue")
+        }),
+        "nested rectangle Operations::Orders fill color must NOT be discarded; got {groups_in_ast:?}"
+    );
+    assert!(
+        groups_in_ast.iter().any(|(k, l, c)| {
+            k == "rectangle"
+                && l.as_deref() == Some("Operations::Shipping")
+                && c.as_deref() == Some("#MistyRose")
+        }),
+        "nested rectangle Operations::Shipping fill color must NOT be discarded; got {groups_in_ast:?}"
     );
 
     let NormalizedDocument::Family(model) =
@@ -742,12 +911,19 @@ Ord ..> Ship : triggers
         model.nodes
     );
 
-    let svg = render_svg(src);
-    let frames = parse_frames(&svg);
-    assert!(
-        frames.iter().any(|f| f.group == "Identity Gateway"),
-        "Identity Gateway frame missing"
-    );
+    let artifacts = puml::render_source_to_artifacts(src).expect("nested artifacts");
+    let svg = &artifacts[0].svg;
+    let scene = artifacts[0].typed_scene().expect("typed scene");
+
+    let frames = parse_frames(svg);
+    let idg = frames
+        .iter()
+        .find(|f| f.group == "Identity Gateway")
+        .expect("Identity Gateway frame missing");
+    let ops = frames
+        .iter()
+        .find(|f| f.group == "Operations")
+        .expect("Operations frame missing");
     let orders = frames
         .iter()
         .find(|f| f.group == "Operations::Orders")
@@ -756,14 +932,384 @@ Ord ..> Ship : triggers
         .iter()
         .find(|f| f.group == "Operations::Shipping")
         .expect("nested Operations::Shipping frame");
+
+    // Verify top-level AND nested fill colors rendered cleanly in SVG.
+    assert_eq!(
+        idg.fill, "#f0f8ff",
+        "Identity Gateway fill should be AliceBlue"
+    );
+    assert_eq!(ops.fill, "#f0fff0", "Operations fill should be HoneyDew");
+    assert_eq!(
+        orders.fill, "#add8e6",
+        "nested Orders fill should be LightBlue"
+    );
+    assert_eq!(
+        shipping.fill, "#ffe4e1",
+        "nested Shipping fill should be MistyRose"
+    );
+    assert!(
+        !svg.contains(">package Orders<") && !svg.contains(">package Shipping<"),
+        "nested rectangle frames must render without 'package ' prefix"
+    );
+
+    // Sibling frames disjoint, nested children strictly inside parent.
+    assert!(
+        !rects_overlap(idg, ops, 24.0),
+        "top-level frames IDG and Operations must not overlap: {idg:?} vs {ops:?}"
+    );
     assert!(
         !rects_overlap(orders, shipping, 12.0),
         "nested sibling frames Orders and Shipping must not overlap: {orders:?} vs {shipping:?}"
     );
     assert!(
+        frame_encloses(ops, orders, 10.0) && frame_encloses(ops, shipping, 10.0),
+        "Operations {ops:?} must enclose both Orders {orders:?} and Shipping {shipping:?}"
+    );
+
+    // Direct parent members (`Audit Operations`, `Close Shift`) must have distinct
+    // non-overlapping positions inside `Operations` and strictly below both children.
+    let ellipses = parse_ellipses(svg);
+    let aud = ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Audit Operations"))
+        .expect("Audit Operations ellipse");
+    let close = ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Close Shift"))
+        .expect("Close Shift ellipse");
+    assert!(
+        (aud.cx - close.cx).abs() > 1.0 || (aud.cy - close.cy).abs() > aud.ry + close.ry,
+        "direct parent members Aud {aud:?} and Close {close:?} must not stack or overlap"
+    );
+    assert!(
+        ellipse_inside_frame(aud, ops) && ellipse_inside_frame(close, ops),
+        "direct parent members must lie strictly inside Operations {ops:?}: aud={aud:?}, close={close:?}"
+    );
+    assert!(
+        ellipse_outside_frame(aud, orders)
+            && ellipse_outside_frame(aud, shipping)
+            && ellipse_outside_frame(close, orders)
+            && ellipse_outside_frame(close, shipping),
+        "direct parent members must lie outside both child frames Orders & Shipping"
+    );
+    let tallest_child_bottom = (orders.y + orders.h).max(shipping.y + shipping.h);
+    assert!(
+        aud.cy - aud.ry >= tallest_child_bottom + 12.0
+            && close.cy - close.ry >= tallest_child_bottom + 12.0,
+        "direct parent members must sit below tallest child bottom {tallest_child_bottom}: aud={aud:?}, close={close:?}"
+    );
+
+    // Edges touching nested and direct members must all be routed cleanly inside bounds.
+    let edges = parse_edges(svg);
+    for (from, to) in [
+        ("Ord", "Ship"),
+        ("Ord", "Aud"),
+        ("Aud", "Close"),
+        ("Power", "Aud"),
+    ] {
+        let e = edges
+            .iter()
+            .find(|e| e.from == from && e.to == to)
+            .unwrap_or_else(|| panic!("missing routed edge {from}->{to}"));
+        assert!(
+            e.points.len() >= 2,
+            "edge {from}->{to} must have routed points"
+        );
+    }
+    assert_no_stroke_through_edge_labels("nested_direct_and_colors", svg);
+
+    // Typed RenderScene must contain EVERY declared node (no missing positions!)
+    // and match rendered SVG geometry for both direct members and all frames.
+    for node in &model.nodes {
+        let key = node.alias.as_deref().unwrap_or(node.name.as_str());
+        assert!(
+            scene.nodes.contains_key(key),
+            "typed scene omitted node '{key}'; scene.nodes={:?}",
+            scene.nodes.keys().collect::<Vec<_>>()
+        );
+    }
+    let s_aud = &scene.nodes["Operations::Aud"].node_box.bounds;
+    let s_close = &scene.nodes["Operations::Close"].node_box.bounds;
+    assert!(
+        (s_aud.center().x - aud.cx).abs() <= 1.5 && (s_aud.center().y - aud.cy).abs() <= 1.5,
+        "typed scene Aud {s_aud:?} must match SVG ellipse {aud:?}"
+    );
+    assert!(
+        (s_close.center().x - close.cx).abs() <= 1.5
+            && (s_close.center().y - close.cy).abs() <= 1.5,
+        "typed scene Close {s_close:?} must match SVG ellipse {close:?}"
+    );
+    for f in [idg, ops, orders, shipping] {
+        let sg = scene
+            .groups
+            .get(&f.group)
+            .unwrap_or_else(|| panic!("typed scene missing group '{}'", f.group));
+        assert!(
+            (sg.frame.bounds.origin.x - f.x).abs() <= 1.5
+                && (sg.frame.bounds.origin.y - f.y).abs() <= 1.5
+                && (sg.frame.bounds.size.width - f.w).abs() <= 1.5
+                && (sg.frame.bounds.size.height - f.h).abs() <= 1.5,
+            "typed scene group '{}' {:?} does not match SVG frame {f:?}",
+            f.group,
+            sg.frame.bounds
+        );
+    }
+
+    assert!(
         !svg.contains("as IDG") && !svg.contains("#AliceBlue{"),
         "raw alias/color syntax must not appear in SVG text"
     );
+}
+
+#[test]
+fn nested_three_levels_single_child_long_header_and_direct_members() {
+    // 1. Three-level nesting with direct parent members at BOTH depth 0 and depth 1
+    //    and distinct inline fill colors on every frame.
+    let src_3lvl = r#"@startuml
+actor "Exec" as Exec
+actor "Ops Lead" as Lead
+Exec <|-- Lead
+
+package "Enterprise" #Ivory {
+  rectangle "Operations" #HoneyDew {
+    rectangle "Orders" #AliceBlue {
+      usecase "Create Order" as Ord
+    }
+    rectangle "Shipping" #MistyRose {
+      usecase "Dispatch Parcel" as Ship
+    }
+    usecase "Reconcile Daily" as Recon
+  }
+  rectangle "Compliance" #LightYellow {
+    usecase "Verify Policy" as Pol
+  }
+  usecase "Executive Dashboard" as Dash
+  usecase "Annual Archive" as Arch
+}
+
+Exec --> Dash
+Lead --> Ord
+Lead --> Ship
+Lead --> Recon
+Ord ..> Ship : triggers
+Recon ..> Pol : audits
+Dash ..> Arch : exports
+@enduml"#;
+    let artifacts = puml::render_source_to_artifacts(src_3lvl).expect("3-level nested render");
+    let svg = &artifacts[0].svg;
+    let scene = artifacts[0].typed_scene().expect("3-level typed scene");
+    let frames = parse_frames(svg);
+    let ent = frames
+        .iter()
+        .find(|f| f.group == "Enterprise")
+        .expect("Enterprise");
+    let ops = frames
+        .iter()
+        .find(|f| f.group == "Enterprise::Operations")
+        .expect("Enterprise::Operations");
+    let comp = frames
+        .iter()
+        .find(|f| f.group == "Enterprise::Compliance")
+        .expect("Enterprise::Compliance");
+    let orders = frames
+        .iter()
+        .find(|f| f.group == "Enterprise::Operations::Orders")
+        .expect("Orders");
+    let shipping = frames
+        .iter()
+        .find(|f| f.group == "Enterprise::Operations::Shipping")
+        .expect("Shipping");
+
+    assert_eq!(ent.fill, "#fffff0");
+    assert_eq!(ops.fill, "#f0fff0");
+    assert_eq!(comp.fill, "#ffffe0");
+    assert_eq!(orders.fill, "#f0f8ff");
+    assert_eq!(shipping.fill, "#ffe4e1");
+
+    assert!(
+        !rects_overlap(ops, comp, 12.0),
+        "depth-1 siblings overlap: {ops:?} vs {comp:?}"
+    );
+    assert!(
+        !rects_overlap(orders, shipping, 12.0),
+        "depth-2 siblings overlap: {orders:?} vs {shipping:?}"
+    );
+    assert!(
+        frame_encloses(ent, ops, 10.0) && frame_encloses(ent, comp, 10.0),
+        "Enterprise must enclose depth-1 children"
+    );
+    assert!(
+        frame_encloses(ops, orders, 10.0) && frame_encloses(ops, shipping, 10.0),
+        "Operations must enclose depth-2 children"
+    );
+
+    let ellipses = parse_ellipses(svg);
+    let recon = ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Reconcile Daily"))
+        .expect("Reconcile Daily");
+    let dash = ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Executive Dashboard"))
+        .expect("Executive Dashboard");
+    let arch = ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Annual Archive"))
+        .expect("Annual Archive");
+    assert!(
+        ellipse_inside_frame(recon, ops)
+            && ellipse_outside_frame(recon, orders)
+            && ellipse_outside_frame(recon, shipping),
+        "depth-1 direct member Recon must sit inside Operations and outside depth-2 children"
+    );
+    assert!(
+        ellipse_inside_frame(dash, ent)
+            && ellipse_inside_frame(arch, ent)
+            && ellipse_outside_frame(dash, ops)
+            && ellipse_outside_frame(dash, comp)
+            && ellipse_outside_frame(arch, ops)
+            && ellipse_outside_frame(arch, comp),
+        "depth-0 direct members Dash/Arch must sit inside Enterprise and outside depth-1 children"
+    );
+    assert!(
+        arch.cy - arch.ry > dash.cy + dash.ry,
+        "Dash and Arch must have distinct non-overlapping vertical positions"
+    );
+    for id in [
+        "Exec",
+        "Lead",
+        "Enterprise::Operations::Orders::Ord",
+        "Enterprise::Operations::Shipping::Ship",
+        "Enterprise::Operations::Recon",
+        "Enterprise::Compliance::Pol",
+        "Enterprise::Dash",
+        "Enterprise::Arch",
+    ] {
+        assert!(
+            scene.nodes.contains_key(id),
+            "3-level typed scene missing node '{id}'"
+        );
+    }
+    assert_no_stroke_through_edge_labels("nested_three_levels", svg);
+
+    // 2. Single nested child with a long header title wider than its node + direct parent members.
+    let src_single_child = r#"@startuml
+actor "Operator" as Op
+
+package "Platform" #AliceBlue {
+  rectangle "Authentication Service Long Title" #LightYellow {
+    usecase "Login" as L
+  }
+  usecase "Health Check" as HC
+  usecase "Emit Metrics" as EM
+}
+
+Op --> L
+Op --> HC
+L ..> HC : reports
+HC ..> EM : records
+@enduml"#;
+    let svg_sc = render_svg(src_single_child);
+    let sc_frames = parse_frames(&svg_sc);
+    let plat = sc_frames
+        .iter()
+        .find(|f| f.group == "Platform")
+        .expect("Platform frame");
+    let auth_svc = sc_frames
+        .iter()
+        .find(|f| f.group == "Platform::Authentication Service Long Title")
+        .expect("single nested child frame");
+    assert!(
+        frame_encloses(plat, auth_svc, 10.0),
+        "parent Platform {plat:?} must strictly enclose wide-header child {auth_svc:?}"
+    );
+    let sc_ellipses = parse_ellipses(&svg_sc);
+    let hc = sc_ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Health Check"))
+        .expect("Health Check");
+    let em = sc_ellipses
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Emit Metrics"))
+        .expect("Emit Metrics");
+    assert!(
+        ellipse_inside_frame(hc, plat)
+            && ellipse_inside_frame(em, plat)
+            && ellipse_outside_frame(hc, auth_svc)
+            && ellipse_outside_frame(em, auth_svc)
+            && em.cy - em.ry > hc.cy + hc.ry,
+        "direct members HC and EM must stack cleanly inside Platform and below single child"
+    );
+    assert_no_stroke_through_edge_labels("nested_single_child_direct", &svg_sc);
+}
+
+#[test]
+fn all_eight_usecase_examples_avoid_stroke_through_labels_and_missing_scene_nodes() {
+    let examples = [
+        ("01_basic", USECASE_01),
+        ("02_with_actors", USECASE_02),
+        ("03_extends_includes", USECASE_03),
+        ("04_with_packages", USECASE_04),
+        ("05_actor_generalization_system_boundary", USECASE_05),
+        ("06_multi_system_boundary", USECASE_06),
+        ("07_business_variants", USECASE_07),
+        ("08_inline_element_style", USECASE_08),
+    ];
+    for (name, src) in examples {
+        let doc = puml::parser::parse(src).expect("example should parse");
+        let NormalizedDocument::Family(model) =
+            puml::normalize_family(doc).expect("example should normalize")
+        else {
+            panic!("{name}: expected Family document");
+        };
+        let artifacts = puml::render_source_to_artifacts(src).expect("example should render");
+        let svg = &artifacts[0].svg;
+        let scene = artifacts[0].typed_scene().expect("typed scene");
+
+        // Every declared node must appear in typed scene (zero missing layout).
+        for node in &model.nodes {
+            let key = node.alias.as_deref().unwrap_or(node.name.as_str());
+            assert!(
+                scene.nodes.contains_key(key),
+                "{name}: typed scene omitted node '{key}'"
+            );
+        }
+
+        // Zero strokes through any edge label (specifically protects 04 `depends`
+        // and 06 `triggers`, plus all vertical/horizontal labels across 01..08).
+        assert_no_stroke_through_edge_labels(name, svg);
+
+        // No edge label may overlap any ellipse or group frame header band.
+        let labels = parse_edge_labels(svg);
+        let ellipses = parse_ellipses(svg);
+        let frames = parse_frames(svg);
+        for lbl in &labels {
+            let half_w = (lbl.text.chars().count() as f64) * 3.5;
+            let x0 = lbl.x - half_w;
+            let x1 = lbl.x + half_w;
+            let y0 = lbl.y - 10.0;
+            let y1 = lbl.y + 2.0;
+            for el in &ellipses {
+                let hit = x1 > el.cx - el.rx
+                    && x0 < el.cx + el.rx
+                    && y1 > el.cy - el.ry
+                    && y0 < el.cy + el.ry;
+                assert!(
+                    !hit,
+                    "{name}: edge label '{}' overlaps ellipse {:?}",
+                    lbl.text, el.label
+                );
+            }
+            for f in &frames {
+                let hit = x1 > f.x && x0 < f.x + f.w && y1 > f.y && y0 < f.y + 24.0;
+                assert!(
+                    !hit,
+                    "{name}: edge label '{}' overlaps frame '{}' header tab",
+                    lbl.text, f.group
+                );
+            }
+        }
+    }
 }
 
 #[test]
