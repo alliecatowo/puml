@@ -219,7 +219,7 @@ jobs:
           printf 'ORACLE_OUTPUT_DIR=%s\n' "${ORACLE_OUTPUT_DIR}" >> "${GITHUB_ENV}"
           STARTED_AT="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           ORACLE_EXIT=0
-          ./scripts/oracle.sh --report-file "${ORACLE_OUTPUT_DIR}/oracle_report.json" || ORACLE_EXIT=$?
+          ./scripts/oracle.sh --require-jar --report-file "${ORACLE_OUTPUT_DIR}/oracle_report.json" || ORACLE_EXIT=$?
           python3 -E -B scripts/oracle_report_gate.py validate-ci \
             --repo-root . \
             --report "${ORACLE_OUTPUT_DIR}/oracle_report.json" \

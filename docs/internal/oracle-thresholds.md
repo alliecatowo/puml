@@ -194,12 +194,12 @@ otherwise                    → match
 
 | Exit code | Condition | Meaning |
 |---|---|---|
-| `0` | `PUML_ORACLE_JAR` unset | Standalone skip sentinel |
+| `0` | `PUML_ORACLE_JAR` unset (without `--require-jar` / `PUML_ORACLE_REQUIRE_JAR=1`) | Standalone skip sentinel (`skipped: true`, `verified: false`, `fixture_count: 0`) |
 | `0` | match% ≥ 80 % | Conformance is good |
 | `1` | 50 % ≤ match% < 80 % | Advisory warning; CI passes and PR comment reports `WARN` |
 | `2` | match% < 50 % | Hard failure; CI blocks the PR |
 | `3` | promoted fixture gate failed | Hard failure; CI blocks the PR |
-| `4` | configured execution or report validation failed | Hard failure without a valid conformance outcome |
+| `4` | configured execution, missing required JAR (`--require-jar` / `PUML_ORACLE_REQUIRE_JAR=1`), or report validation failed | Hard failure without a valid conformance outcome |
 
 Only `match` contributes to match%. Fixtures in `drift`, `puml-only`,
 `jar-only`, and `both-fail` all reduce the match percentage because the
@@ -316,13 +316,21 @@ PUML_ORACLE_JAR=/tmp/plantuml-1.2024.7.jar \
 
 ### Skip the oracle entirely
 
-Unset `PUML_ORACLE_JAR` (or just don't set it).  The script exits 0 and
-writes the skip sentinel to the report file — safe to call unconditionally
-from any CI pipeline.
+Unset `PUML_ORACLE_JAR` (or just don't set it) without `--require-jar` or
+`PUML_ORACLE_REQUIRE_JAR=1`. The script exits `0` and writes an explicit
+unverified skip sentinel (`skipped: true`, `status: "skipped"`,
+`verified: false`, `fixture_count: 0`) to the report file — safe to call
+unconditionally from standalone workflows without presenting an empty corpus as
+verified parity evidence.
 
-The skip sentinel records that the standalone comparison was unconfigured.
-Supplying a JAR enables the oracle. A missing JAR or Java executable then fails
-the command.
+When Java parity verification is explicitly requested, pass `--require-jar` or
+set `PUML_ORACLE_REQUIRE_JAR=1` (as `.github/workflows/oracle.yml` and the
+`#[ignore]` `oracle_report_schema_is_stable` test do). If `PUML_ORACLE_JAR` is
+unset or empty under that mode, `scripts/oracle.sh` fails closed with exit `4`
+without writing stdout JSON or clobbering `--report-file`, keeping unavailable
+JAR/runner errors distinct from conformance mismatches (exit `2`/`3`).
+Supplying a JAR enables the oracle; a missing JAR or Java executable likewise
+fails closed with exit `4`.
 
 ### Run the Java-free dry-run manifest
 

@@ -3,12 +3,14 @@
 #
 # Usage:
 #   ./scripts/oracle.sh [--corpus-dir <dir>] [--examples-dir <dir>] [--report-file <path>]
-#                     [--promoted-fixtures <path>]
+#                     [--promoted-fixtures <path>] [--require-jar]
 #
 # Environment:
-#   PUML_ORACLE_JAR   Absolute path to plantuml.jar.
-#                     If unset or empty, exits 0 with a skip-sentinel JSON (CI-safe).
-#   PUML_ORACLE_JAVA  Path to java binary (falls back to "java" on PATH).
+#   PUML_ORACLE_JAR          Absolute path to plantuml.jar.
+#                            If unset or empty, exits 0 with a skip-sentinel JSON (CI-safe)
+#                            unless --require-jar or PUML_ORACLE_REQUIRE_JAR=1 is set.
+#   PUML_ORACLE_REQUIRE_JAR  Set to 1 to fail closed (exit 4) when PUML_ORACLE_JAR is unset.
+#   PUML_ORACLE_JAVA         Path to java binary (falls back to "java" on PATH).
 #
 # Output (stdout): newline-terminated JSON object (sentinel or full report).
 # Report written to: docs/benchmarks/oracle_report.json unless --report-file is set.
@@ -27,11 +29,11 @@
 #   both-fail  — both sides fail to produce SVG
 #
 # Exit codes:
-#   0  — PUML_ORACLE_JAR unset (skip) OR match% >= 80%
+#   0  — PUML_ORACLE_JAR unset (standalone skip without --require-jar) OR match% >= 80%
 #   1  — 50% <= match% < 80%
 #   2  — match% < 50%
 #   3  — promoted oracle fixture gate failed
-#   4  — configured oracle execution or report error
+#   4  — configured oracle execution, missing required JAR, or report error
 
 set -Eeuo pipefail
 trap 'echo "[oracle] ERROR: oracle execution failed" >&2; exit 4' ERR
@@ -46,6 +48,10 @@ REPORT_FILE="${ROOT_DIR}/docs/benchmarks/oracle_report.json"
 PROMOTED_FIXTURES="${ROOT_DIR}/tests/oracle_promoted_fixtures.json"
 BINARY="${ROOT_DIR}/target/release/puml"
 REPORT_GATE="${SCRIPT_DIR}/oracle_report_gate.py"
+REQUIRE_JAR=0
+if [[ "${PUML_ORACLE_REQUIRE_JAR:-0}" == "1" ]]; then
+  REQUIRE_JAR=1
+fi
 
 # ---------------------------------------------------------------------------
 # Parse flags
@@ -92,6 +98,10 @@ while [[ $# -gt 0 ]]; do
       PROMOTED_FIXTURES="${1#*=}"
       shift
       ;;
+    --require-jar)
+      REQUIRE_JAR=1
+      shift
+      ;;
     -h|--help)
       grep '^#' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -107,7 +117,11 @@ done
 # Skip sentinel: PUML_ORACLE_JAR not set
 # ---------------------------------------------------------------------------
 if [[ -z "${PUML_ORACLE_JAR:-}" ]]; then
-  SENTINEL='{"schema_version":"1.0","skipped":true,"reason":"PUML_ORACLE_JAR not set","comparison_only":true,"runtime_dependency":false,"build_dependency":false,"java_attempted":false}'
+  if [[ "${REQUIRE_JAR}" == "1" ]]; then
+    echo "[oracle] ERROR: parity comparison explicitly requested (--require-jar), but PUML_ORACLE_JAR is not set" >&2
+    exit 4
+  fi
+  SENTINEL='{"schema_version":"1.0","skipped":true,"status":"skipped","verified":false,"fixture_count":0,"reason":"PUML_ORACLE_JAR not set","comparison_only":true,"runtime_dependency":false,"build_dependency":false,"java_attempted":false}'
   printf '%s\n' "${SENTINEL}"
   mkdir -p "$(dirname "${REPORT_FILE}")"
   printf '%s\n' "${SENTINEL}" > "${REPORT_FILE}"

@@ -83,15 +83,20 @@ class OracleContracts(unittest.TestCase):
             "promoted_fixtures": [f"tests/fixtures/case-{promoted_index}.puml"],
         }))
 
-    def run_oracle(self, **overrides):
+    def run_oracle(self, extra_args=(), **overrides):
         env = {
             **os.environ,
             "PUML_ORACLE_JAR": str(self.jar),
             "PUML_ORACLE_JAVA": str(self.root / "java"),
-            **overrides,
         }
+        env.pop("PUML_ORACLE_REQUIRE_JAR", None)
+        for key, value in overrides.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         return subprocess.run(
-            ["/bin/bash", str(self.scripts / "oracle.sh"), "--report-file", str(self.report)],
+            ["/bin/bash", str(self.scripts / "oracle.sh"), *extra_args, "--report-file", str(self.report)],
             env=env, capture_output=True, text=True,
         )
 
@@ -161,9 +166,46 @@ class OracleContracts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         sentinel = json.loads(result.stdout)
         self.assertTrue(sentinel["skipped"])
+        self.assertEqual(sentinel["status"], "skipped")
+        self.assertFalse(sentinel["verified"])
+        self.assertEqual(sentinel["fixture_count"], 0)
         self.assertFalse(sentinel["java_attempted"])
         self.assertEqual(self.validate(0).returncode, 4)
         self.assertFalse(self.github_output.exists())
+
+    def test_require_jar_fails_closed_distinct_from_conformance_mismatches(self):
+        # First confirm conformance failures (exit 2/3) emit complete reports
+        # and are distinguishable from unavailable JAR/runner errors (exit 4).
+        self.configure(["match", "jar-only", "drift"])
+        mismatch = self.run_oracle()
+        self.assertEqual(mismatch.returncode, 2, mismatch.stderr)
+        self.assertEqual(json.loads(mismatch.stdout)["summary"]["total"], 3)
+        earlier = self.report.read_bytes()
+
+        cases = [
+            ("cli-flag-unset", ("--require-jar",), {"PUML_ORACLE_JAR": None}),
+            ("cli-flag-empty", ("--require-jar",), {"PUML_ORACLE_JAR": ""}),
+            ("env-var-unset", (), {"PUML_ORACLE_JAR": None, "PUML_ORACLE_REQUIRE_JAR": "1"}),
+            ("env-var-empty", (), {"PUML_ORACLE_JAR": "", "PUML_ORACLE_REQUIRE_JAR": "1"}),
+        ]
+        for label, extra_args, overrides in cases:
+            with self.subTest(case=label):
+                result = self.run_oracle(extra_args=extra_args, **overrides)
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("PUML_ORACLE_JAR", result.stderr)
+                self.assertIn("--require-jar", result.stderr)
+                self.assertEqual(self.report.read_bytes(), earlier)
+                self.assertEqual(self.validate(4).returncode, 4)
+                self.assertFalse(self.github_output.exists())
+
+        help_out = subprocess.run(
+            ["/bin/bash", str(self.scripts / "oracle.sh"), "--help"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(help_out.returncode, 0, help_out.stderr)
+        self.assertIn("--require-jar", help_out.stdout)
+        self.assertIn("PUML_ORACLE_REQUIRE_JAR", help_out.stdout)
 
     def test_configured_errors_never_publish_an_old_report(self):
         self.configure(["match", "blank", "drift"])

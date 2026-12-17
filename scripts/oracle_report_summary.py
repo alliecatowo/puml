@@ -87,8 +87,13 @@ def summarize(report: Dict[str, Any]) -> Dict[str, Any]:
     promoted_gate = report.get("promoted_gate") or {}
     promoted_failed = promoted_gate.get("status") == "fail"
 
-    if report.get("skipped"):
+    skipped = bool(report.get("skipped", False))
+    verified = (not skipped) and total > 0
+
+    if skipped:
         gate_status = "skipped"
+    elif total == 0:
+        gate_status = "unavailable"
     elif promoted_failed:
         gate_status = "fail"
     elif match_pct >= 80:
@@ -103,7 +108,8 @@ def summarize(report: Dict[str, Any]) -> Dict[str, Any]:
         "schema_version": "1.0",
         "source_schema_version": report.get("schema_version"),
         "source_timestamp": report.get("timestamp"),
-        "skipped": bool(report.get("skipped", False)),
+        "skipped": skipped,
+        "verified": verified,
         "skip_reason": report.get("reason"),
         "jar_version": report.get("jar_version"),
         "gate_status": gate_status,
@@ -134,10 +140,28 @@ def markdown_for(summary: Dict[str, Any]) -> str:
                 "# Oracle Conformance Report",
                 "",
                 "Status: skipped",
+                "Verified: false",
+                f"Fixtures: {summary['fixture_count']}",
                 "",
                 f"Reason: {reason}",
                 "",
                 "This is a comparison-only report. A skipped report is not parity evidence.",
+                "",
+            ]
+        )
+
+    if not summary.get("verified", False):
+        return "\n".join(
+            [
+                "# Oracle Conformance Report",
+                "",
+                f"Status: {summary['gate_status']}",
+                "Verified: false",
+                f"Fixtures: {summary['fixture_count']}",
+                f"PlantUML JAR: {summary.get('jar_version') or 'unknown'}",
+                f"Source timestamp: {summary.get('source_timestamp') or 'unknown'}",
+                "",
+                "No fixtures were verified. An empty oracle report is unavailable and not parity evidence.",
                 "",
             ]
         )
@@ -149,6 +173,7 @@ def markdown_for(summary: Dict[str, Any]) -> str:
         "# Oracle Conformance Report",
         "",
         f"Status: {summary['gate_status']}",
+        "Verified: true",
         f"PlantUML JAR: {summary.get('jar_version') or 'unknown'}",
         f"Source timestamp: {summary.get('source_timestamp') or 'unknown'}",
         "",
