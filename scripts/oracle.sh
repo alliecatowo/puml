@@ -184,9 +184,7 @@ while IFS= read -r -d '' F; do
       && [[ -s "${REF_SVG}" ]]; then
     ENTRY_ARGS+=(--reference "${REF_SVG}")
   fi
-  if "${BINARY}" "${F}" --output "${OUR_SVG}" 2>/dev/null && [[ -s "${OUR_SVG}" ]]; then
-    ENTRY_ARGS+=(--ours "${OUR_SVG}")
-  elif "${BINARY}" - < "${F}" > "${OUR_SVG}" 2>/dev/null && [[ -s "${OUR_SVG}" ]]; then
+  if "${BINARY}" "${F}" --output - > "${OUR_SVG}" 2>/dev/null && [[ -s "${OUR_SVG}" ]]; then
     ENTRY_ARGS+=(--ours "${OUR_SVG}")
   fi
   python3 -E -B "${REPORT_GATE}" fixture "${ENTRY_ARGS[@]}" >> "${RESULTS}"

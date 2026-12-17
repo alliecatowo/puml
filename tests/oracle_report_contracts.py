@@ -27,12 +27,58 @@ if [ "$label" = blank ]; then
     echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text> </text></svg>'
 elif [ "$label" = jar-only ]; then
     echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>Oracle only</text></svg>'
+elif printf '%s' "$label" | grep -q 'newpage'; then
+    if printf '%s' "$label" | grep -q 'page2-drift'; then
+        printf '%s%s\n' \
+            '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 1</text></svg>' \
+            '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 2 ref</text></svg>'
+    else
+        printf '%s%s\n' \
+            '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 1</text></svg>' \
+            '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 2</text></svg>'
+    fi
+elif [ "$(printf '%s\n' "$label" | grep -c '^@startuml')" -ge 2 ]; then
+    printf '%s%s\n' \
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Block 1</text></svg>' \
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Block 2</text></svg>'
 else
     echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><text>Hello &amp; world</text></svg>'
 fi
 """
 PUML = """#!/bin/sh
-if [ "$1" = - ]; then label="$(cat)"; else label="$(cat "$1")"; fi
+if [ "$1" = - ]; then
+    label="$(cat)"
+    out="-"
+else
+    label="$(cat "$1")"
+    out="$3"
+fi
+is_multi=0
+if printf '%s' "$label" | grep -q 'newpage'; then
+    is_multi=1
+    svg1='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 1</text></svg>'
+    svg2='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Page 2</text></svg>'
+elif [ "$(printf '%s\n' "$label" | grep -c '^@startuml')" -ge 2 ]; then
+    is_multi=1
+    svg1='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Block 1</text></svg>'
+    svg2='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect/><text>Block 2</text></svg>'
+fi
+if [ "$is_multi" = 1 ]; then
+    if [ "$1" = - ]; then
+        echo 'multiple diagrams/pages detected; rerun with --multi' >&2
+        exit 1
+    fi
+    if [ "$out" = - ]; then
+        printf '%s%s' "$svg1" "$svg2"
+    else
+        # Simulate real puml CLI multi-page sibling file emission (<stem>-1.svg, <stem>-2.svg),
+        # leaving the requested <out> file missing.
+        stem="${out%.svg}"
+        printf '%s' "$svg1" > "${stem}-1.svg"
+        printf '%s' "$svg2" > "${stem}-2.svg"
+    fi
+    exit 0
+fi
 case "$label" in
     blank) label='<tspan> </tspan>' ;;
     drift) label='Hello <tspan>someone else</tspan>' ;;
@@ -40,7 +86,7 @@ case "$label" in
     *) label='Hello <tspan>&#38;</tspan> world' ;;
 esac
 svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>$label</text></svg>"
-if [ "$1" = - ]; then printf '%s\n' "$svg"; else printf '%s\n' "$svg" > "$3"; fi
+if [ "$out" = - ]; then printf '%s\n' "$svg"; else printf '%s\n' "$svg" > "$out"; fi
 """
 
 
@@ -356,6 +402,47 @@ class OracleContracts(unittest.TestCase):
         validation = self.validate(0)
         self.assertEqual(validation.returncode, 4, validation.stderr)
         self.assertFalse(self.github_output.exists())
+
+    def test_multi_diagram_and_newpage_stream_without_false_jar_only(self):
+        multi_block = (
+            "@startuml\nAlice -> Bob: Block 1\n@enduml\n\n"
+            "@startuml\nCarol -> Dave: Block 2\n@enduml\n"
+        )
+        newpage_match = (
+            "@startuml\nAlice -> Bob: Page 1\nnewpage\nAlice -> Bob: Page 2\n@enduml\n"
+        )
+        newpage_drift = (
+            "@startuml\nAlice -> Bob: Page 1\nnewpage\n' page2-drift\nAlice -> Bob: Page 2\n@enduml\n"
+        )
+        self.configure([multi_block, newpage_match, newpage_drift], promoted_index=0)
+        result = self.run_oracle(extra_args=("--require-jar",))
+        # 2 of 3 match (66% -> advisory exit 1), promoted case-0 matches, ZERO false jar-only.
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report["summary"]["total"], 3)
+        self.assertEqual(report["summary"]["jar_only"], 0)
+        self.assertEqual(report["summary"]["match"], 2)
+        self.assertEqual(report["summary"]["drift"], 1)
+
+        by_path = {entry["path"]: entry for entry in report["fixtures"]}
+        # Every page's elements (2 <rect> + 2 <text> = 4) must be counted across both SVG docs.
+        for path in ("tests/fixtures/case-0.puml", "tests/fixtures/case-1.puml"):
+            entry = by_path[path]
+            self.assertEqual(entry["category"], "match", entry)
+            self.assertEqual(entry["metrics"]["elem_count"]["ours"], 4)
+            self.assertEqual(entry["metrics"]["elem_count"]["ref"], 4)
+            self.assertTrue(entry["metrics"]["text_set"]["match"])
+
+        # Page 2 label mismatch on case-2 must be caught as drift (not hidden or jar-only).
+        drift_entry = by_path["tests/fixtures/case-2.puml"]
+        self.assertEqual(drift_entry["category"], "drift")
+        self.assertEqual(drift_entry["metrics"]["elem_count"]["ours"], 4)
+        self.assertEqual(drift_entry["metrics"]["elem_count"]["ref"], 4)
+        self.assertFalse(drift_entry["metrics"]["text_set"]["match"])
+
+        validation = self.validate(1)
+        self.assertEqual(validation.returncode, 0, validation.stderr)
+        self.assertIn("report_valid=true", self.github_output.read_text())
 
     def test_svg_viewbox_edge_cases_and_percent_drift_zero_reference(self):
         for bad_viewbox in ("0 0 -10 10", "0 0 10 -1", "NaN 0 10 10", "0 Infinity 10 10", "0 0 10"):

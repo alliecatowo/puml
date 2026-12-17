@@ -1231,8 +1231,8 @@ fn oracle_script_renders_ours_to_temp_outputs_without_overwrite() {
         std::fs::read_to_string(&script).expect("scripts/oracle.sh must be readable");
 
     assert!(
-        script_contents.contains("--output \"${OUR_SVG}\""),
-        "oracle.sh must render puml output into its temp oracle path"
+        script_contents.contains("--output - > \"${OUR_SVG}\""),
+        "oracle.sh must stream puml SVG output via `--output -` into its temp oracle path"
     );
     assert!(
         !script_contents.contains("--overwrite"),
