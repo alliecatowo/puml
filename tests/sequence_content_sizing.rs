@@ -371,3 +371,228 @@ fn overflow_and_negative_controls_stay_valid_and_bounded() {
         );
     }
 }
+
+/// Extract `(top_y, bottom_y)` for each filled note `<path>` or `<polygon>` in a
+/// rendered sequence SVG.
+fn svg_note_vertical_spans(svg: &str) -> Vec<(i32, i32)> {
+    let doc = roxmltree::Document::parse(svg).expect("valid SVG");
+    let mut spans = Vec::new();
+    for node in doc.descendants() {
+        let fill = node.attribute("fill").unwrap_or("");
+        if fill != "#fff8c4" {
+            continue;
+        }
+        if node.has_tag_name("path") {
+            let d = node.attribute("d").expect("note path has d attribute");
+            let mut top_y = None;
+            let mut bottom_y = None;
+            for token in d.split_whitespace() {
+                if let Some(coords) = token.strip_prefix('M') {
+                    if let Some((_, y_str)) = coords.split_once(',') {
+                        top_y = y_str.parse::<i32>().ok();
+                    }
+                } else if let Some(y_str) = token.strip_prefix('V') {
+                    bottom_y = y_str.parse::<i32>().ok();
+                }
+            }
+            spans.push((
+                top_y.expect("folded note path M top y"),
+                bottom_y.expect("folded note path V bottom y"),
+            ));
+        } else if node.has_tag_name("polygon") {
+            let pts = node
+                .attribute("points")
+                .expect("hexagonal note polygon has points");
+            let ys: Vec<i32> = pts
+                .split_whitespace()
+                .filter_map(|pair| pair.split_once(','))
+                .map(|(_, y)| y.parse::<i32>().expect("integer polygon y"))
+                .collect();
+            let top_y = *ys.iter().min().expect("non-empty polygon");
+            let bottom_y = *ys.iter().max().expect("non-empty polygon");
+            spans.push((top_y, bottom_y));
+        }
+    }
+    spans
+}
+
+/// Find the `y` baseline of the first `<text>` element whose text matches `label`.
+fn svg_text_baseline_y(svg: &str, label: &str) -> i32 {
+    let doc = roxmltree::Document::parse(svg).expect("valid SVG");
+    doc.descendants()
+        .find(|n| n.has_tag_name("text") && n.text() == Some(label))
+        .and_then(|n| n.attribute("y"))
+        .and_then(|y| y.parse::<i32>().ok())
+        .unwrap_or_else(|| panic!("expected <text> with exact content '{label}'"))
+}
+
+#[test]
+fn notes_clear_subsequent_message_labels_and_footboxes() {
+    let src = repo_file("docs/examples/sequence/07_notes.puml");
+    let svg = puml::render_source_to_svg(&src).expect("07_notes.puml renders");
+    let scene = layout_src(&src, LayoutOptions::default());
+
+    let note_spans = svg_note_vertical_spans(&svg);
+    assert_eq!(note_spans.len(), 3, "07_notes.puml has 3 note boxes");
+
+    let delegate_y = svg_text_baseline_y(&svg, "delegate");
+    let response_y = svg_text_baseline_y(&svg, "response");
+    let reply_y = svg_text_baseline_y(&svg, "reply");
+
+    // Note 0 ("server routing") must sit strictly above "delegate" label (font-size 12).
+    assert!(
+        note_spans[0].1 <= delegate_y - 12,
+        "server routing note bottom ({}) must be <= delegate baseline - 12 ({})",
+        note_spans[0].1,
+        delegate_y - 12
+    );
+    // Note 1 ("internal exchange") must sit strictly above "response" and "reply" labels.
+    assert!(
+        note_spans[1].1 <= response_y - 12,
+        "internal exchange note bottom ({}) must be <= response baseline - 12 ({})",
+        note_spans[1].1,
+        response_y - 12
+    );
+    assert!(
+        note_spans[1].1 <= reply_y - 12,
+        "internal exchange note bottom ({}) must be <= reply baseline - 12 ({})",
+        note_spans[1].1,
+        reply_y - 12
+    );
+    // Note 2 ("client received", last event) must sit strictly above footboxes.
+    let footbox_top = scene
+        .footboxes
+        .iter()
+        .map(|f| f.y)
+        .min()
+        .expect("footboxes visible");
+    assert!(
+        note_spans[2].1 <= footbox_top - 12,
+        "last note bottom ({}) must clear footbox top ({footbox_top})",
+        note_spans[2].1
+    );
+
+    // Verify the same invariant across complex real-world fixtures with notes before messages.
+    for (rel, next_label) in [
+        (
+            "docs/examples/sequence/48_complex_ref_over_multibox.puml",
+            "[03] GET user:profile:{uid}",
+        ),
+        ("docs/diagrams/pipeline-sequence.puml", "raw source"),
+        ("docs/examples/groups_notes.puml", "400 Bad"),
+    ] {
+        let fixture_svg =
+            puml::render_source_to_svg(&repo_file(rel)).unwrap_or_else(|e| panic!("{rel}: {e:?}"));
+        let spans = svg_note_vertical_spans(&fixture_svg);
+        assert!(!spans.is_empty(), "{rel} should contain at least one note");
+        let label_y = svg_text_baseline_y(&fixture_svg, next_label);
+        assert!(
+            spans[0].1 <= label_y - 12,
+            "{rel}: note bottom ({}) must be <= '{next_label}' baseline - 12 ({})",
+            spans[0].1,
+            label_y - 12
+        );
+    }
+
+    // Aligned `/ note` boxes share the exact same y, and a taller aligned note
+    // must still push the next message's label clear of its bottom border.
+    let aligned_src = "@startuml\n\
+Alice -> Bob: start\n\
+note left of Alice\n\
+  short\n\
+end note\n\
+/ note right of Bob\n\
+  taller line 1\n\
+  taller line 2\n\
+  taller line 3\n\
+end note\n\
+Bob -> Alice: after aligned\n\
+@enduml\n";
+    let aligned_scene = layout_src(aligned_src, LayoutOptions::default());
+    assert_eq!(aligned_scene.notes.len(), 2);
+    assert_eq!(
+        aligned_scene.notes[0].y, aligned_scene.notes[1].y,
+        "aligned note must share exact y with preceding note"
+    );
+    let aligned_svg = puml::render_source_to_svg(aligned_src).expect("aligned notes render");
+    let aligned_spans = svg_note_vertical_spans(&aligned_svg);
+    // "after aligned" wraps onto two lines on compact Alice..Bob columns; check
+    // the top line ("after") so even multiline wrapped labels clear the note.
+    let after_y = svg_text_baseline_y(&aligned_svg, "after");
+    let max_note_bottom = aligned_spans.iter().map(|(_, b)| *b).max().unwrap();
+    assert!(
+        max_note_bottom <= after_y - 12,
+        "taller aligned note bottom ({max_note_bottom}) must be <= next label baseline - 12 ({})",
+        after_y - 12
+    );
+}
+
+#[test]
+fn actor_and_queue_boxes_clear_icons_at_monospace_font_size_13() {
+    // Monospace font-size="13" renders at ~7.8–8.0px/char in browsers/resvg.
+    const MONO_13_CHAR_PX: i32 = 8;
+
+    let participants_scene = layout_src(
+        &repo_file("docs/examples/sequence/02_participants.puml"),
+        LayoutOptions::default(),
+    );
+    let user = participants_scene
+        .participants
+        .iter()
+        .find(|p| p.id == "User")
+        .expect("Actor User in 02_participants.puml");
+    let user_cx = user.x + (user.width / 2);
+    let user_arm_right = user.x + 22;
+    let user_half_text = (4 * MONO_13_CHAR_PX) / 2;
+    assert!(
+        user_cx - user_half_text > user_arm_right,
+        "Actor 'User' (x={}, width={}, cx={user_cx}) text left ({}) must clear stick-figure arm ({user_arm_right})",
+        user.x,
+        user.width,
+        user_cx - user_half_text
+    );
+
+    let large_scene = layout_src(
+        &repo_file("docs/examples/sequence/15_large_diagram.puml"),
+        LayoutOptions::default(),
+    );
+    let mail = large_scene
+        .participants
+        .iter()
+        .find(|p| p.id == "Mail")
+        .expect("Queue Email Queue (Mail) in 15_large_diagram.puml");
+    let mail_cx = mail.x + (mail.width / 2);
+    let max_chars = mail
+        .display_lines
+        .iter()
+        .map(|l| l.chars().count() as i32)
+        .max()
+        .unwrap_or(0);
+    let mail_half_text = (max_chars * MONO_13_CHAR_PX + 1) / 2;
+    let left_ellipse_inner = mail.x + 16;
+    let right_ellipse_inner = mail.x + mail.width - 16;
+    assert!(
+        mail_cx - mail_half_text > left_ellipse_inner,
+        "Queue 'Email\\nQueue' (x={}, width={}, cx={mail_cx}) text left ({}) must clear left ellipse ({left_ellipse_inner})",
+        mail.x,
+        mail.width,
+        mail_cx - mail_half_text
+    );
+    assert!(
+        mail_cx + mail_half_text < right_ellipse_inner,
+        "Queue 'Email\\nQueue' (x={}, width={}, cx={mail_cx}) text right ({}) must clear right ellipse ({right_ellipse_inner})",
+        mail.x,
+        mail.width,
+        mail_cx + mail_half_text
+    );
+}
+
+#[test]
+fn participant_only_promoted_targets_preserve_exact_dimensions() {
+    let hello_svg = puml::render_source_to_svg(&repo_file("tests/fixtures/basic/hello.puml"))
+        .expect("hello.puml renders");
+    let basic_svg = puml::render_source_to_svg(&repo_file("docs/examples/sequence/01_basic.puml"))
+        .expect("01_basic.puml renders");
+    assert_eq!(svg_viewbox(&hello_svg), (121, 156));
+    assert_eq!(svg_viewbox(&basic_svg), (136, 156));
+}

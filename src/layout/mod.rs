@@ -405,9 +405,21 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                     height,
                     text: text.clone(),
                 });
-                // Aligned notes don't advance the row counter.
+                // Reserve a clearance buffer (one label height, matching `ref`
+                // boxes) below the note so the next message label (drawn at
+                // `line_y - 8`) never clips into the note's bottom border.
+                // Aligned notes reuse the preceding note's row, advancing
+                // `event_rows` only when they extend further down.
                 if !aligned {
-                    event_rows += row_units_for_height(height, options.message_row_height);
+                    let vertical_span = (y - base_y).max(0) + height;
+                    event_rows +=
+                        row_units_for_height(vertical_span + 16, options.message_row_height);
+                } else {
+                    let needed_rows = row_units_for_height(
+                        (y + height + 16) - events_top,
+                        options.message_row_height,
+                    );
+                    event_rows = event_rows.max(needed_rows);
                 }
             }
             SequenceEventKind::GroupStart { kind, label } => {

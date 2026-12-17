@@ -45,8 +45,8 @@ pub(super) struct ParticipantColumns {
 fn role_width_metrics(role: ParticipantRole) -> (i32, i32) {
     match role {
         ParticipantRole::Participant => (40, 14),
-        ParticipantRole::Actor => (56, 44),
-        ParticipantRole::Queue => (56, 36),
+        ParticipantRole::Actor => (60, 50),
+        ParticipantRole::Queue => (60, 40),
         ParticipantRole::Collections => (52, 16),
         ParticipantRole::Control => (48, 24),
         ParticipantRole::Boundary | ParticipantRole::Entity | ParticipantRole::Database => (44, 18),
