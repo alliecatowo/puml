@@ -1,12 +1,15 @@
-use super::{LayoutOptions, NodeSize};
+use super::channel_gap::estimate_channel_track_counts;
+use super::{EdgeSpec, LayoutOptions, NodeSize};
 use crate::render::layout_constants::{
     COMPONENT_BOX_WIDTH, GROUP_COLLISION_MAX_PASSES, GROUP_COLLISION_MIN_GAP, PKG_TAB_HEIGHT,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn assign_coordinates(
     nodes: &[NodeSize],
+    edges: &[EdgeSpec],
     ranks: &BTreeMap<String, usize>,
+    reversed_edges: &BTreeSet<String>,
     rank_order: &BTreeMap<usize, Vec<String>>,
     options: &LayoutOptions,
 ) -> (BTreeMap<String, (f64, f64)>, f64, f64) {
@@ -14,14 +17,34 @@ pub(super) fn assign_coordinates(
 
     let max_rank = ranks.values().copied().max().unwrap_or(0);
 
+    let pair_gap = |left_id: &str, right_id: &str| -> f64 {
+        if !options.cluster_groups_within_rank {
+            return options.node_separation;
+        }
+        let lp = node_by_id.get(left_id).and_then(|n| n.parent.as_deref());
+        let rp = node_by_id.get(right_id).and_then(|n| n.parent.as_deref());
+        match (lp, rp) {
+            (Some(a), Some(b)) if a != b => options
+                .node_separation
+                .max(2.0 * options.group_padding + 24.0),
+            (Some(_), None) | (None, Some(_)) => {
+                options.node_separation.max(options.group_padding + 16.0)
+            }
+            _ => options.node_separation,
+        }
+    };
+
     let rank_width = |ids: &[String]| -> f64 {
-        let n_nodes = ids.len() as f64;
         let total_node_w: f64 = ids
             .iter()
             .filter_map(|id| node_by_id.get(id.as_str()))
             .map(|n| n.width)
             .sum();
-        total_node_w + (n_nodes - 1.0).max(0.0) * options.node_separation
+        let total_gaps: f64 = ids
+            .windows(2)
+            .map(|w| pair_gap(w[0].as_str(), w[1].as_str()))
+            .sum();
+        total_node_w + total_gaps
     };
 
     let has_groups = nodes.iter().any(|n| n.parent.is_some());
@@ -68,44 +91,128 @@ pub(super) fn assign_coordinates(
         }
     }
 
-    // Compute per-visual-row y positions.  Very wide grouped ranks are split
+    let row_widths: Vec<f64> = visual_rows.iter().map(|ids| rank_width(ids)).collect();
+    let max_rank_width = row_widths.iter().cloned().fold(0.0_f64, f64::max);
+    // Note: canvas_content_width is recomputed at the bottom after the
+    // post-layout group-collision shift, which may extend the canvas right.
+
+    // Compute per-node horizontal placement (row index, left x, center x) first
+    // so separated-track channel gaps can reserve exact vertical headroom for
+    // multi-track channels before row y positions are fixed.
+    let mut node_horiz: BTreeMap<&str, (usize, f64, f64)> = BTreeMap::new();
+    for (row_idx, ids) in visual_rows.iter().enumerate() {
+        let rw = row_widths[row_idx];
+        let rank_start_x = options.canvas_margin + (max_rank_width - rw) / 2.0;
+        let mut x = rank_start_x;
+        for (idx, id) in ids.iter().enumerate() {
+            let w = node_by_id
+                .get(id.as_str())
+                .map(|n| n.width)
+                .unwrap_or(COMPONENT_BOX_WIDTH as f64);
+            node_horiz.insert(id.as_str(), (row_idx, x, x + w / 2.0));
+            let gap = ids
+                .get(idx + 1)
+                .map(|next| pair_gap(id.as_str(), next.as_str()))
+                .unwrap_or(options.node_separation);
+            x += w + gap;
+        }
+    }
+
+    let channel_track_counts = if options.separate_channel_tracks && visual_rows.len() >= 2 {
+        estimate_channel_track_counts(
+            visual_rows.len(),
+            edges,
+            reversed_edges,
+            &node_by_id,
+            &node_horiz,
+            &options.shared_source_port_edges,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let label_reserve_for_gap = options.group_label_reserve.unwrap_or(PKG_TAB_HEIGHT as f64);
+    let already_stacked_by_groups = |row_idx: usize, reserved: f64| -> bool {
+        if !options.stack_staggered_group_collisions
+            || options.skip_group_collision_resolution
+            || row_idx + 1 >= visual_rows.len()
+        {
+            return false;
+        }
+        let stacked_gap =
+            2.0 * options.group_padding + label_reserve_for_gap + GROUP_COLLISION_MIN_GAP;
+        if stacked_gap < reserved {
+            return false;
+        }
+        let row_groups = |ids: &[String]| -> Option<BTreeMap<&str, (f64, f64)>> {
+            let mut spans: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+            for id in ids {
+                let n = node_by_id.get(id.as_str())?;
+                let parent = n.parent.as_deref()?;
+                let &(_, nx, _) = node_horiz.get(id.as_str())?;
+                let l = nx - options.group_padding;
+                let r = nx + n.width + options.group_padding;
+                spans
+                    .entry(parent)
+                    .and_modify(|e| {
+                        e.0 = e.0.min(l);
+                        e.1 = e.1.max(r);
+                    })
+                    .or_insert((l, r));
+            }
+            (!spans.is_empty()).then_some(spans)
+        };
+        let (Some(upper), Some(lower)) = (
+            row_groups(&visual_rows[row_idx]),
+            row_groups(&visual_rows[row_idx + 1]),
+        ) else {
+            return false;
+        };
+        if upper.keys().any(|g| lower.contains_key(g)) {
+            return false;
+        }
+        lower
+            .values()
+            .all(|&(ll, lr)| upper.values().any(|&(ul, ur)| ur > ll && lr > ul))
+    };
+
+    // Compute per-visual-row y positions. Very wide grouped ranks are split
     // into wrapped rows, giving the router real vertical channels instead of
-    // one pathological all-in-one-row canvas.
+    // one pathological all-in-one-row canvas. Under `separate_channel_tracks`,
+    // reserve marker + track + arrowhead headroom for channels carrying >= 2
+    // distinct horizontal tracks while leaving single-track channels untouched.
     let mut row_y: Vec<f64> = Vec::with_capacity(visual_rows.len());
     {
         let mut y = options.canvas_margin;
-        for ids in &visual_rows {
+        for (row_idx, ids) in visual_rows.iter().enumerate() {
             row_y.push(y);
             let max_h = ids
                 .iter()
                 .filter_map(|id| node_by_id.get(id.as_str()))
                 .map(|n| n.height)
                 .fold(0.0_f64, f64::max);
-            y += max_h + options.rank_separation;
+            let k = channel_track_counts.get(row_idx).copied().unwrap_or(0);
+            let channel_gap = if options.separate_channel_tracks && k >= 2 {
+                let reserved = 18.0 + ((k - 1) as f64) * 10.0 + 16.0;
+                if already_stacked_by_groups(row_idx, reserved) {
+                    options.rank_separation
+                } else {
+                    options.rank_separation.max(reserved)
+                }
+            } else {
+                options.rank_separation
+            };
+            y += max_h + channel_gap;
         }
     }
 
-    let row_widths: Vec<f64> = visual_rows.iter().map(|ids| rank_width(ids)).collect();
-    let max_rank_width = row_widths.iter().cloned().fold(0.0_f64, f64::max);
-    // Note: canvas_content_width is recomputed at the bottom after the
-    // post-layout group-collision shift, which may extend the canvas right.
-
     let mut positions: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-
     for (row_idx, ids) in visual_rows.iter().enumerate() {
-        let rw = row_widths[row_idx];
-        // Centre this visual row horizontally
-        let rank_start_x = options.canvas_margin + (max_rank_width - rw) / 2.0;
         let ry = row_y[row_idx];
-
-        let mut x = rank_start_x;
         for id in ids {
-            let w = node_by_id
-                .get(id.as_str())
-                .map(|n| n.width)
-                .unwrap_or(COMPONENT_BOX_WIDTH as f64);
-            positions.insert(id.clone(), (x, ry));
-            x += w + options.node_separation;
+            if let Some(&(_, x, _)) = node_horiz.get(id.as_str()) {
+                positions.insert(id.clone(), (x, ry));
+            }
         }
     }
 

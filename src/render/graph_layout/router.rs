@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 mod channels;
 mod contract;
 mod obstacles;
+mod tab_avoidance;
 mod tracks;
 
 use channels::{
@@ -16,10 +17,18 @@ pub use contract::EdgeRouting;
 pub(super) use contract::{
     route_edges_with_options, ChannelRouter, RouteOptions, RouteRequest, Router, RoutingResult,
 };
-use obstacles::{detour_x_for_vertical_route, vertical_route_crosses_node, VerticalRouteCheck};
-use tracks::{
-    compute_separated_port_offsets, plan_separated_channel_tracks, ChannelBend, TrackEdgeMeta,
+use obstacles::{
+    detour_x_for_vertical_route, detour_x_for_vertical_route_avoiding_lanes,
+    vertical_route_crosses_node, VerticalRouteCheck,
 };
+pub use tab_avoidance::GroupTabSpec;
+use tab_avoidance::{
+    compute_package_tab_rects, detour_vertical_segments_around_tabs, shift_target_ports_around_tabs,
+};
+pub(super) use tracks::{
+    assign_vcg_interval_tracks, compute_separated_port_offsets, ChannelBend, TrackEdgeMeta,
+};
+use tracks::{plan_separated_channel_tracks, TrackPlanInput};
 
 impl Router for ChannelRouter {
     fn route(&self, request: RouteRequest<'_>) -> RoutingResult {
@@ -176,6 +185,9 @@ impl Router for ChannelRouter {
         // channel (e.g. K2,2 backend edges), spread their endpoint x positions
         // across a small horizontal fan so each edge leaves/arrives at a distinct
         // lane and port.
+        let package_tabs =
+            compute_package_tab_rects(&self.options.group_tab_specs, nodes, positions);
+
         let mut edge_src_port_dx: BTreeMap<String, f64> = BTreeMap::new();
         let mut edge_tgt_port_dx: BTreeMap<String, f64> = BTreeMap::new();
         if self.options.separate_channel_tracks {
@@ -210,6 +222,13 @@ impl Router for ChannelRouter {
             );
             edge_src_port_dx = port_offsets.src_dx;
             edge_tgt_port_dx = port_offsets.tgt_dx;
+            shift_target_ports_around_tabs(
+                &metas,
+                &node_by_id,
+                positions,
+                &package_tabs,
+                &mut edge_tgt_port_dx,
+            );
         } else {
             let mut src_groups: BTreeMap<(String, usize), Vec<(&EdgeInfo, f64)>> = BTreeMap::new();
             let mut tgt_groups: BTreeMap<(String, usize), Vec<(&EdgeInfo, f64)>> = BTreeMap::new();
@@ -307,6 +326,94 @@ impl Router for ChannelRouter {
             );
         }
 
+        // Pre-allocate distinct vertical detour x-lanes in span-ascending order
+        // when `separate_channel_tracks` is active so parallel multi-rank
+        // detours around an obstacle column nest cleanly on separate vertical
+        // lanes instead of overlapping collinearly.
+        let mut edge_detour_x: BTreeMap<String, f64> = BTreeMap::new();
+        let mut occupied_detour_lanes: Vec<(f64, f64, f64)> = Vec::new();
+        let detour_lane_step = self.options.track_spacing.max(12.0);
+        if self.options.separate_channel_tracks {
+            let mut detour_order: Vec<&EdgeInfo> = edge_infos
+                .iter()
+                .filter(|ei| ei.src_rank.abs_diff(ei.tgt_rank) > 1)
+                .collect();
+            detour_order.sort_by(|a, b| {
+                a.src_rank
+                    .abs_diff(a.tgt_rank)
+                    .cmp(&b.src_rank.abs_diff(b.tgt_rank))
+                    .then_with(|| a.src_rank.cmp(&b.src_rank))
+                    .then_with(|| {
+                        a.src_x
+                            .partial_cmp(&b.src_x)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| a.edge_id.cmp(&b.edge_id))
+            });
+            for ei in detour_order {
+                let Some(&(sx, sy)) = positions.get(ei.src_id.as_str()) else {
+                    continue;
+                };
+                let Some(&(tx, ty)) = positions.get(ei.tgt_id.as_str()) else {
+                    continue;
+                };
+                let (sw, sh) = node_by_id
+                    .get(ei.src_id.as_str())
+                    .map(|n| (n.width, n.height))
+                    .unwrap_or((COMPONENT_BOX_WIDTH as f64, COMPONENT_BOX_HEIGHT as f64));
+                let (tw, th) = node_by_id
+                    .get(ei.tgt_id.as_str())
+                    .map(|n| (n.width, n.height))
+                    .unwrap_or((COMPONENT_BOX_WIDTH as f64, COMPONENT_BOX_HEIGHT as f64));
+                let src_px =
+                    sx + sw / 2.0 + edge_src_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
+                let tgt_px =
+                    tx + tw / 2.0 + edge_tgt_port_dx.get(&ei.edge_id).copied().unwrap_or(0.0);
+                let goes_down = ei.src_rank < ei.tgt_rank;
+                let src_py = if goes_down { sy + sh } else { sy };
+                let tgt_py = if goes_down { ty } else { ty + th };
+                let min_r = ei.src_rank.min(ei.tgt_rank);
+                let column_aligned = (src_px - tgt_px).abs() <= 4.0;
+                let check = if column_aligned {
+                    VerticalRouteCheck {
+                        x: src_px,
+                        y1: src_py,
+                        y2: tgt_py,
+                        source_id: ei.src_id.as_str(),
+                        target_id: ei.tgt_id.as_str(),
+                        nodes,
+                        positions,
+                        group_bounds,
+                    }
+                } else {
+                    VerticalRouteCheck {
+                        x: tgt_px,
+                        y1: channel_mid_y(min_r),
+                        y2: tgt_py,
+                        source_id: ei.src_id.as_str(),
+                        target_id: ei.tgt_id.as_str(),
+                        nodes,
+                        positions,
+                        group_bounds,
+                    }
+                };
+                if vertical_route_crosses_node(check) {
+                    let dx = detour_x_for_vertical_route_avoiding_lanes(
+                        check,
+                        self.options.track_spacing * 2.0,
+                        &occupied_detour_lanes,
+                        detour_lane_step,
+                    );
+                    occupied_detour_lanes.push((
+                        dx,
+                        check.y1.min(check.y2),
+                        check.y1.max(check.y2),
+                    ));
+                    edge_detour_x.insert(ei.edge_id.clone(), dx);
+                }
+            }
+        }
+
         // Separate-channel-tracks mode: plan non-collinear channel tracks ONLY
         // for edges that actually emit horizontal bends in each channel.
         let separated_plan = if self.options.separate_channel_tracks {
@@ -383,8 +490,9 @@ impl Router for ChannelRouter {
                     } else {
                         ei.tgt_rank
                     };
-                    let detour_x =
-                        detour_x_for_vertical_route(vcheck, self.options.track_spacing * 2.0);
+                    let detour_x = edge_detour_x.get(&ei.edge_id).copied().unwrap_or_else(|| {
+                        detour_x_for_vertical_route(vcheck, self.options.track_spacing * 2.0)
+                    });
                     let (first_top, first_bot) = if goes_down {
                         (Some(src_px), Some(detour_x))
                     } else {
@@ -427,10 +535,12 @@ impl Router for ChannelRouter {
                             group_bounds,
                         };
                         vertical_route_crosses_node(drop_check).then(|| {
-                            detour_x_for_vertical_route(
-                                drop_check,
-                                self.options.track_spacing * 2.0,
-                            )
+                            edge_detour_x.get(&ei.edge_id).copied().unwrap_or_else(|| {
+                                detour_x_for_vertical_route(
+                                    drop_check,
+                                    self.options.track_spacing * 2.0,
+                                )
+                            })
                         })
                     } else {
                         None
@@ -477,15 +587,16 @@ impl Router for ChannelRouter {
                     }
                 }
             }
-            Some(plan_separated_channel_tracks(
-                &bends,
-                &rank_bottom_y,
-                &rank_top_y,
+            Some(plan_separated_channel_tracks(TrackPlanInput {
+                bends: &bends,
+                rank_bottom_y: &rank_bottom_y,
+                rank_top_y: &rank_top_y,
                 group_bounds,
-                self.options.package_header_clearance,
-                self.options.track_spacing.max(10.0),
-                &self.options.shared_source_port_edges,
-            ))
+                package_tabs: &package_tabs,
+                package_header_clearance: self.options.package_header_clearance,
+                desired_track_spacing: self.options.track_spacing.max(10.0),
+                shared_source_port_edges: &self.options.shared_source_port_edges,
+            }))
         } else {
             None
         };
@@ -628,7 +739,8 @@ impl Router for ChannelRouter {
         // After building each path, adjacent duplicate points are removed so the
         // final polyline always has ≥3 distinct waypoints for cross-rank edges.
 
-        let mut paths: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+        let mut raw_paths: Vec<(String, Vec<(f64, f64)>)> = Vec::with_capacity(edge_infos.len());
+        let mut raw_reversed: Vec<bool> = Vec::with_capacity(edge_infos.len());
 
         for ei in &edge_infos {
             let src_id = ei.src_id.as_str();
@@ -794,10 +906,12 @@ impl Router for ChannelRouter {
                     };
                     let first_ch_y = resolve_ch_y(first_ch);
                     let last_ch_y = resolve_ch_y(last_ch);
-                    let detour_x = detour_x_for_vertical_route(
-                        vertical_route,
-                        self.options.track_spacing * 2.0,
-                    );
+                    let detour_x = edge_detour_x.get(&ei.edge_id).copied().unwrap_or_else(|| {
+                        detour_x_for_vertical_route(
+                            vertical_route,
+                            self.options.track_spacing * 2.0,
+                        )
+                    });
                     pts.push((src_port_x, first_ch_y));
                     pts.push((detour_x, first_ch_y));
                     pts.push((detour_x, last_ch_y));
@@ -847,10 +961,28 @@ impl Router for ChannelRouter {
                         //   (detour_x, last_ch_y) → (tgt_port_x, last_ch_y) →
                         //   tgt_port
                         pts.pop(); // Remove the (tgt_port_x, ch_y) we just pushed.
-                        let detour_x = detour_x_for_vertical_route(
-                            drop_route,
-                            self.options.track_spacing * 2.0,
-                        );
+                        let detour_x =
+                            edge_detour_x.get(&ei.edge_id).copied().unwrap_or_else(|| {
+                                if self.options.separate_channel_tracks {
+                                    let dx = detour_x_for_vertical_route_avoiding_lanes(
+                                        drop_route,
+                                        self.options.track_spacing * 2.0,
+                                        &occupied_detour_lanes,
+                                        detour_lane_step,
+                                    );
+                                    occupied_detour_lanes.push((
+                                        dx,
+                                        drop_route.y1.min(drop_route.y2),
+                                        drop_route.y1.max(drop_route.y2),
+                                    ));
+                                    dx
+                                } else {
+                                    detour_x_for_vertical_route(
+                                        drop_route,
+                                        self.options.track_spacing * 2.0,
+                                    )
+                                }
+                            });
                         // Compute y for the last channel above the target rank.
                         let last_ch = max_r - 1;
                         let last_ch_y = resolve_ch_y(last_ch);
@@ -869,18 +1001,29 @@ impl Router for ChannelRouter {
                 pts
             };
 
+            raw_paths.push((ei.edge_id.clone(), path));
+            raw_reversed.push(ei.reversed);
+        }
+
+        // Case B: detour any remaining vertical segment that intersects an
+        // opaque package header tab into the clear interior corridor below the
+        // tab (layout-time top-to-bottom direction, before reversed-edge flip).
+        detour_vertical_segments_around_tabs(&mut raw_paths, nodes, positions, &package_tabs);
+
+        let mut paths: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+        for ((edge_id, path), reversed) in raw_paths.into_iter().zip(raw_reversed) {
             // Re-orient the path to match the ORIGINAL edge direction (from →
             // to in the source model) so that downstream endpoint snapping in
             // box_grid_edges / class_relations assumes the correct first/last
             // waypoint corresponds to the model's from / to nodes (#1318).
-            let path = if ei.reversed {
+            let path = if reversed {
                 let mut rev = path;
                 rev.reverse();
                 rev
             } else {
                 path
             };
-            paths.insert(ei.edge_id.clone(), path);
+            paths.insert(edge_id, path);
         }
 
         let final_channel_max_track = separated_plan

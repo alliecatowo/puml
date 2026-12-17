@@ -1,3 +1,4 @@
+use super::tab_avoidance::GroupTabSpec;
 use crate::render::graph_layout::{EdgeSpec, NodeSize};
 use crate::render::layout_constants::{MAX_TRACKS, PKG_HEADER_ROUTING_CLEARANCE, TRACK_SPACING};
 use crate::render_core::RouteChannel;
@@ -83,6 +84,7 @@ pub(in crate::render::graph_layout) struct RouteOptions {
     pub package_header_clearance: f64,
     pub separate_channel_tracks: bool,
     pub shared_source_port_edges: BTreeSet<String>,
+    pub group_tab_specs: Vec<GroupTabSpec>,
 }
 
 impl Default for RouteOptions {
@@ -93,6 +95,7 @@ impl Default for RouteOptions {
             package_header_clearance: PKG_HEADER_ROUTING_CLEARANCE,
             separate_channel_tracks: false,
             shared_source_port_edges: BTreeSet::new(),
+            group_tab_specs: Vec::new(),
         }
     }
 }

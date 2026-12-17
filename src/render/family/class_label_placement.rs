@@ -148,10 +148,10 @@ pub(super) fn marker_exclusion_rect(
         FamilyRelationEndpointMarker::DiamondFilled | FamilyRelationEndpointMarker::DiamondOpen
     ) {
         return Some(match anchor.side {
-            ClassPortSide::Bottom => TextRect::new(ax - 7, ay - 14, ax + 7, ay + 15),
-            ClassPortSide::Top => TextRect::new(ax - 7, ay - 15, ax + 7, ay + 14),
-            ClassPortSide::Right => TextRect::new(ax - 14, ay - 7, ax + 15, ay + 7),
-            ClassPortSide::Left => TextRect::new(ax - 15, ay - 7, ax + 14, ay + 7),
+            ClassPortSide::Bottom => TextRect::new(ax - 7, ay, ax + 7, ay + 15),
+            ClassPortSide::Top => TextRect::new(ax - 7, ay - 15, ax + 7, ay),
+            ClassPortSide::Right => TextRect::new(ax, ay - 7, ax + 15, ay + 7),
+            ClassPortSide::Left => TextRect::new(ax - 15, ay - 7, ax, ay + 7),
         });
     }
     let (depth, half_w) = if matches!(m, FamilyRelationEndpointMarker::Triangle) {

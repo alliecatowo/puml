@@ -300,7 +300,10 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             } else {
                 (display_member_count as i32) * member_line_height + 2 * member_padding
             };
-            let h = c4_node_height(node.kind, header_height + stereotype_extra_h + body_h);
+            let h = super::class_smart_shapes::smart_shape_min_height(
+                node,
+                c4_node_height(node.kind, header_height + stereotype_extra_h + body_h),
+            );
             (key, h)
         })
         .collect();
@@ -632,6 +635,13 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     } else {
         Vec::new()
     };
+    // For class diagrams, paint group frames & opaque package tabs BEFORE
+    // relations so edges, arrowheads, and labels always sit above frames and
+    // no opaque tab can ever occlude a relation. Keep non-class paint order
+    // unchanged so usecase/object/etc. stay invariant.
+    if is_class_diagram {
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes);
+    }
     render_class_relations(
         &mut out,
         &ClassRelationCtx {
@@ -658,9 +668,11 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         },
     );
 
-    // Render group frames (together/package/namespace) BEFORE nodes so node
-    // rectangles visually sit on top of the frame borders.
-    render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes);
+    if !is_class_diagram {
+        // Render group frames (together/package/namespace) BEFORE nodes so node
+        // rectangles visually sit on top of the frame borders.
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes);
+    }
 
     // Render nodes
     for node in &document.nodes {

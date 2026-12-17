@@ -2,7 +2,9 @@ use crate::ast::DiagramKind;
 use crate::model::{FamilyDocument, FamilyNode, FamilyNodeKind};
 
 use super::class_types::{ClassCanvasMetrics, ClassNodeBox};
-use super::group_frames::{class_group_frame_rect, collect_render_group_frames, RenderGroupFrame};
+use super::group_frames::{
+    build_group_tab_specs, class_group_frame_rect, collect_render_group_frames, RenderGroupFrame,
+};
 use super::projections::class_projection_extra_height;
 
 #[allow(clippy::too_many_arguments)]
@@ -198,16 +200,18 @@ pub(super) fn class_run_layout(
         ),
         separate_channel_tracks: is_class_diagram,
         shared_source_port_edges,
+        cluster_groups_within_rank: is_class_diagram,
+        group_tab_specs: if is_class_diagram {
+            build_group_tab_specs(&group_frames_for_gl, resolve_gl)
+        } else {
+            Vec::new()
+        },
     };
 
     let mut gl_result = layout_hierarchical(&gl_nodes, &gl_edges, &gl_options);
 
     // Narrow #803 behavior: for object diagrams only, normalize non-parallel
-    // cross-rank channels to the geometric midpoint between endpoints so forked
-    // one-to-many edges don't receive incidental per-channel fan offsets.
-    //
-    // This keeps the fix local to object rendering instead of changing global
-    // graph-layout geometry for every class-like family.
+    // cross-rank channels to the geometric midpoint between endpoints.
     let is_object_diagram = !document.nodes.is_empty()
         && document
             .nodes

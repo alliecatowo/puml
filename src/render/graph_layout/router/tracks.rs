@@ -1,44 +1,33 @@
 //! Source-level port separation and non-collinear channel track allocation
 //! for hierarchical orthogonal routing (`separate_channel_tracks` mode).
-//!
-//! Solves two systemic routing defects without fixture-specific workarounds:
-//! 1. Converging/diverging edges sharing the same node boundary pixel (causing
-//!    arrowhead collisions on multi-input targets and overlapping vertical stems).
-//! 2. Multiple tracks clamping onto the same horizontal `y` inside inter-rank
-//!    or inter-package gaps (causing long collinear horizontal overlaps and
-//!    squashed 4px arrowhead drops).
 
+use super::tab_avoidance::{pick_tab_clear_corridor, PackageTabRect};
 use crate::render::graph_layout::NodeSize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Minimal edge metadata required by the separated-track planner.
 #[derive(Debug, Clone)]
-pub(super) struct TrackEdgeMeta {
-    pub(super) edge_id: String,
-    pub(super) src_id: String,
-    pub(super) tgt_id: String,
-    pub(super) src_rank: usize,
-    pub(super) tgt_rank: usize,
-    pub(super) src_cx: f64,
-    pub(super) tgt_cx: f64,
+pub(in crate::render::graph_layout) struct TrackEdgeMeta {
+    pub(in crate::render::graph_layout) edge_id: String,
+    pub(in crate::render::graph_layout) src_id: String,
+    pub(in crate::render::graph_layout) tgt_id: String,
+    pub(in crate::render::graph_layout) src_rank: usize,
+    pub(in crate::render::graph_layout) tgt_rank: usize,
+    pub(in crate::render::graph_layout) src_cx: f64,
+    pub(in crate::render::graph_layout) tgt_cx: f64,
 }
 
 /// Per-edge horizontal port offsets on source and target node edges.
 #[derive(Debug, Default)]
-pub(super) struct PortOffsets {
-    pub(super) src_dx: BTreeMap<String, f64>,
-    pub(super) tgt_dx: BTreeMap<String, f64>,
+pub(in crate::render::graph_layout) struct PortOffsets {
+    pub(in crate::render::graph_layout) src_dx: BTreeMap<String, f64>,
+    pub(in crate::render::graph_layout) tgt_dx: BTreeMap<String, f64>,
 }
 
 /// Compute non-overlapping source and target horizontal port offsets for all
 /// cross-rank edges, sorted left-to-right by their opposite endpoint x to
 /// avoid unnecessary crossings.
-///
-/// Edges listed in `shared_source_port_edges` share a single source slot when
-/// two or more such edges leave the same side of the same source node (e.g.
-/// UML `<|--` inheritance trees converging at one hollow triangle under the
-/// superclass), while still separating from non-shared edges on that node.
-pub(super) fn compute_separated_port_offsets(
+pub(in crate::render::graph_layout) fn compute_separated_port_offsets(
     edges: &[TrackEdgeMeta],
     node_by_id: &BTreeMap<&str, &NodeSize>,
     shared_source_port_edges: &BTreeSet<String>,
@@ -72,10 +61,23 @@ pub(super) fn compute_separated_port_offsets(
             continue;
         }
         group.sort_by(|a, b| {
-            a.src_cx
-                .partial_cmp(&b.src_cx)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.edge_id.cmp(&b.edge_id))
+            let x_cmp = if (a.src_cx - b.src_cx).abs() <= 1.0 {
+                // Equal-x sources (e.g. stacked User & Order both pointing to
+                // Address): place the longer-span source on the outer port so
+                // the shorter-span edge nests cleanly inside without crossing.
+                let span_a = a.src_rank.abs_diff(a.tgt_rank);
+                let span_b = b.src_rank.abs_diff(b.tgt_rank);
+                if a.src_cx <= a.tgt_cx {
+                    span_a.cmp(&span_b)
+                } else {
+                    span_b.cmp(&span_a)
+                }
+            } else {
+                a.src_cx
+                    .partial_cmp(&b.src_cx)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            };
+            x_cmp.then_with(|| a.edge_id.cmp(&b.edge_id))
         });
         let node_w = node_by_id
             .get(node_id.as_str())
@@ -165,23 +167,14 @@ fn distributed_port_offsets(n: usize, node_w: f64) -> Vec<f64> {
 
 /// One horizontal bend request in an inter-rank channel.
 #[derive(Debug, Clone)]
-pub(super) struct ChannelBend {
-    pub(super) edge_id: String,
-    pub(super) channel: usize,
-    pub(super) x_min: f64,
-    pub(super) x_max: f64,
-    /// X coordinate where this bend connects upward into the channel (from
-    /// rank `channel`), used to enforce VCG ordering against bends exiting
-    /// downward at the same x.
-    pub(super) top_x: Option<f64>,
-    /// X coordinate where this bend connects downward out of the channel (to
-    /// rank `channel + 1`).
-    pub(super) bot_x: Option<f64>,
-    /// Shared inheritance bus key (e.g. superclass node ID) when this edge
-    /// belongs to `shared_source_port_edges`. Two opposite-direction branches
-    /// from the same shared triangle (meeting only at their shared source x
-    /// with zero interior overlap) form a clean UML T-bar on one track.
-    pub(super) shared_bus_group: Option<String>,
+pub(in crate::render::graph_layout) struct ChannelBend {
+    pub(in crate::render::graph_layout) edge_id: String,
+    pub(in crate::render::graph_layout) channel: usize,
+    pub(in crate::render::graph_layout) x_min: f64,
+    pub(in crate::render::graph_layout) x_max: f64,
+    pub(in crate::render::graph_layout) top_x: Option<f64>,
+    pub(in crate::render::graph_layout) bot_x: Option<f64>,
+    pub(in crate::render::graph_layout) shared_bus_group: Option<String>,
 }
 
 /// Resolved per-(channel, edge_id) non-collinear y coordinate plus the track
@@ -195,18 +188,32 @@ pub(super) struct ChannelTrackPlan {
     pub(super) channel_edge_owners: BTreeMap<(usize, usize), Vec<String>>,
 }
 
+/// Inputs for planning non-collinear separated inter-rank channel tracks.
+pub(super) struct TrackPlanInput<'a> {
+    pub(super) bends: &'a [ChannelBend],
+    pub(super) rank_bottom_y: &'a BTreeMap<usize, f64>,
+    pub(super) rank_top_y: &'a BTreeMap<usize, f64>,
+    pub(super) group_bounds: &'a BTreeMap<String, (f64, f64, f64, f64)>,
+    pub(super) package_tabs: &'a [PackageTabRect],
+    pub(super) package_header_clearance: f64,
+    pub(super) desired_track_spacing: f64,
+    pub(super) shared_source_port_edges: &'a BTreeSet<String>,
+}
+
 /// Assign dense track indices and strictly separated y coordinates for every
 /// channel bend, avoiding package header bands and never clamping two distinct
 /// tracks onto the same pixel row.
-pub(super) fn plan_separated_channel_tracks(
-    bends: &[ChannelBend],
-    rank_bottom_y: &BTreeMap<usize, f64>,
-    rank_top_y: &BTreeMap<usize, f64>,
-    group_bounds: &BTreeMap<String, (f64, f64, f64, f64)>,
-    package_header_clearance: f64,
-    desired_track_spacing: f64,
-    shared_source_port_edges: &BTreeSet<String>,
-) -> ChannelTrackPlan {
+pub(super) fn plan_separated_channel_tracks(input: TrackPlanInput<'_>) -> ChannelTrackPlan {
+    let TrackPlanInput {
+        bends,
+        rank_bottom_y,
+        rank_top_y,
+        group_bounds,
+        package_tabs,
+        package_header_clearance,
+        desired_track_spacing,
+        shared_source_port_edges,
+    } = input;
     let mut plan = ChannelTrackPlan::default();
     let mut by_channel: BTreeMap<usize, Vec<&ChannelBend>> = BTreeMap::new();
     for bend in bends {
@@ -249,6 +256,7 @@ pub(super) fn plan_separated_channel_tracks(
             ch_x_min,
             ch_x_max,
             group_bounds,
+            package_tabs,
             header_clearance: package_header_clearance,
             num_tracks,
             has_start_triangle,
@@ -292,7 +300,9 @@ pub(super) fn plan_separated_channel_tracks(
 /// - Bends whose horizontal intervals `[x_min - 12, x_max + 12]` do not
 ///   overlap and have no VCG conflict may share a track, keeping simple
 ///   fan-outs symmetric and preventing unnecessary track crowding.
-fn assign_vcg_interval_tracks(bends: &[&ChannelBend]) -> (Vec<usize>, usize) {
+pub(in crate::render::graph_layout) fn assign_vcg_interval_tracks(
+    bends: &[&ChannelBend],
+) -> (Vec<usize>, usize) {
     let m = bends.len();
     if m == 0 {
         return (Vec::new(), 0);
@@ -401,6 +411,7 @@ struct CorridorRequest<'a> {
     ch_x_min: f64,
     ch_x_max: f64,
     group_bounds: &'a BTreeMap<String, (f64, f64, f64, f64)>,
+    package_tabs: &'a [PackageTabRect],
     header_clearance: f64,
     num_tracks: usize,
     has_start_triangle: bool,
@@ -413,6 +424,7 @@ fn select_clear_corridor(req: CorridorRequest<'_>) -> (f64, f64) {
         ch_x_min,
         ch_x_max,
         group_bounds,
+        package_tabs,
         header_clearance,
         num_tracks,
         has_start_triangle,
@@ -447,6 +459,16 @@ fn select_clear_corridor(req: CorridorRequest<'_>) -> (f64, f64) {
             upper_frame_bot = Some(upper_frame_bot.map_or(g_bot, |m: f64| m.max(g_bot)));
         }
     }
+    for tab in package_tabs {
+        if tab.x2 + 6.0 >= ch_x_min
+            && tab.x1 - 6.0 <= ch_x_max
+            && tab.frame_y2 > bot
+            && tab.frame_y2 < next_top
+        {
+            upper_frame_bot =
+                Some(upper_frame_bot.map_or(tab.frame_y2, |m: f64| m.max(tab.frame_y2)));
+        }
+    }
 
     if let (Some(hdr_top), Some(hdr_bot)) = (intruding_header_top, intruding_header_bot) {
         // Candidate 1: inter-package corridor ABOVE the lower package frame top.
@@ -478,16 +500,22 @@ fn select_clear_corridor(req: CorridorRequest<'_>) -> (f64, f64) {
         if lower_span >= 4.0 {
             return (lower_top, lower_bot);
         }
+        if let Some(band) = pick_tab_clear_corridor(bot, next_top, ch_x_min, ch_x_max, package_tabs)
+        {
+            return band;
+        }
         // Fallback when both are tight: stay above the header top.
         if upper_bot > full_upper_top {
             return (full_upper_top, upper_bot);
         }
+    } else if let Some(band) =
+        pick_tab_clear_corridor(bot, next_top, ch_x_min, ch_x_max, package_tabs)
+    {
+        return band;
     }
 
-    // No intruding group header in this gap: reserve clean vertical stub zones
-    // for start markers (16 px hollow triangles), multiplicities, and target
-    // arrowheads, while expanding the band when multiple tracks share a tight
-    // inter-rank gap so adjacent tracks never fuse onto the same pixel row.
+    // Reserve vertical stub headroom for start markers, multiplicities, and
+    // end arrowheads while keeping multi-track bands non-collinear.
     let (stub_top, stub_bot) = if gap >= 44.0 {
         (18.0, 16.0)
     } else if gap >= 28.0 {
@@ -503,14 +531,18 @@ fn select_clear_corridor(req: CorridorRequest<'_>) -> (f64, f64) {
     };
     let mut top = bot + stub_top;
     let mut bottom = (next_top - stub_bot).max(top);
-    let min_band = if num_tracks <= 1 {
-        0.0
-    } else {
-        ((num_tracks - 1) as f64) * 7.0
-    };
+    let min_band = (num_tracks.saturating_sub(1) as f64) * 7.0;
     if bottom - top < min_band {
-        let min_top = bot + 5.0;
-        let max_bot = (next_top - 5.0).max(min_top);
+        let top_pad = if has_start_triangle || gap >= 40.0 {
+            18.0
+        } else if gap >= 30.0 {
+            15.0
+        } else {
+            5.0
+        };
+        let bot_pad = if gap >= 36.0 { 12.0 } else { 5.0 };
+        let min_top = (bot + top_pad).min(next_top - 5.0);
+        let max_bot = (next_top - bot_pad).max(min_top);
         let target_span = min_band.min(max_bot - min_top);
         let center =
             ((top + bottom) / 2.0).clamp(min_top + target_span / 2.0, max_bot - target_span / 2.0);

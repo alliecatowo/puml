@@ -589,45 +589,41 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         let clamped_x1 = raw_x1.clamp(from.x, from.x + from.w);
         let clamped_y1 = raw_y1.clamp(from.y, from.y + from.h);
         let (mut x1, mut y1, mut x2, mut y2) = (clamped_x1, clamped_y1, x2 + off_x, y2 + off_y);
-        // #1518: diamond markers (composition *--, aggregation o--) are rendered
-        // with `marker-start` / `marker-end` and extend *back* toward the source /
-        // target box along the edge.  Because nodes are rendered on top of edges,
-        // the diamond body lands inside the node rectangle and is hidden.  Push the
-        // endpoint outward by the diamond length (14px) so the diamond body sits in
-        // the gap between the box edge and the line start, outside the node rect.
-        //
-        // Direction "outward from box" = same as the edge exit direction:
-        //   Bottom side → push start/end downward (+y)
-        //   Top side    → push start/end upward   (-y)
-        //   Right side  → push start/end rightward (+x)
-        //   Left side   → push start/end leftward  (-x)
-        const DIAMOND_PUSH: i32 = 14;
-        if matches!(
-            normalized_arrow.start_marker(),
-            Some(
-                crate::model::FamilyRelationEndpointMarker::DiamondFilled
-                    | crate::model::FamilyRelationEndpointMarker::DiamondOpen
-            )
-        ) {
-            match from_anchor.side {
-                ClassPortSide::Bottom => y1 += DIAMOND_PUSH,
-                ClassPortSide::Top => y1 -= DIAMOND_PUSH,
-                ClassPortSide::Right => x1 += DIAMOND_PUSH,
-                ClassPortSide::Left => x1 -= DIAMOND_PUSH,
+        // For class diagrams, `arrow-diamond-filled` / `arrow-diamond-open`
+        // already use `refX="13" orient="auto-start-reverse"`, so the 14px
+        // diamond extends outward from the box border along the edge shaft
+        // (flush on the class border, matching `arrow-triangle`). Keep the
+        // legacy outward push ONLY for non-class diagrams so object/map
+        // fixtures remain invariant.
+        if !ctx.is_class_diagram {
+            const DIAMOND_PUSH: i32 = 14;
+            if matches!(
+                normalized_arrow.start_marker(),
+                Some(
+                    crate::model::FamilyRelationEndpointMarker::DiamondFilled
+                        | crate::model::FamilyRelationEndpointMarker::DiamondOpen
+                )
+            ) {
+                match from_anchor.side {
+                    ClassPortSide::Bottom => y1 += DIAMOND_PUSH,
+                    ClassPortSide::Top => y1 -= DIAMOND_PUSH,
+                    ClassPortSide::Right => x1 += DIAMOND_PUSH,
+                    ClassPortSide::Left => x1 -= DIAMOND_PUSH,
+                }
             }
-        }
-        if matches!(
-            normalized_arrow.end_marker(),
-            Some(
-                crate::model::FamilyRelationEndpointMarker::DiamondFilled
-                    | crate::model::FamilyRelationEndpointMarker::DiamondOpen
-            )
-        ) {
-            match to_anchor.side {
-                ClassPortSide::Bottom => y2 += DIAMOND_PUSH,
-                ClassPortSide::Top => y2 -= DIAMOND_PUSH,
-                ClassPortSide::Right => x2 += DIAMOND_PUSH,
-                ClassPortSide::Left => x2 -= DIAMOND_PUSH,
+            if matches!(
+                normalized_arrow.end_marker(),
+                Some(
+                    crate::model::FamilyRelationEndpointMarker::DiamondFilled
+                        | crate::model::FamilyRelationEndpointMarker::DiamondOpen
+                )
+            ) {
+                match to_anchor.side {
+                    ClassPortSide::Bottom => y2 += DIAMOND_PUSH,
+                    ClassPortSide::Top => y2 -= DIAMOND_PUSH,
+                    ClassPortSide::Right => x2 += DIAMOND_PUSH,
+                    ClassPortSide::Left => x2 -= DIAMOND_PUSH,
+                }
             }
         }
         from_anchor.x = x1;
@@ -724,40 +720,12 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                     // Router port-fanning (`tracks.rs`) already separates
                     // converging/diverging/parallel ports for class diagrams,
                     // so keep the routed x-coordinates without re-applying
-                    // `lat_offset`.
-                    let mut nx1 = first.0.clamp(from.x, from.x + from.w);
-                    let mut ny1 = if src_bot { from.y + from.h } else { from.y };
-                    let mut nx2 = last.0.clamp(to.x, to.x + to.w);
-                    let mut ny2 = if tgt_top { to.y } else { to.y + to.h };
-                    if matches!(
-                        normalized_arrow.start_marker(),
-                        Some(
-                            crate::model::FamilyRelationEndpointMarker::DiamondFilled
-                                | crate::model::FamilyRelationEndpointMarker::DiamondOpen
-                        )
-                    ) {
-                        match src_side {
-                            ClassPortSide::Bottom => ny1 += DIAMOND_PUSH,
-                            ClassPortSide::Top => ny1 -= DIAMOND_PUSH,
-                            _ => {}
-                        }
-                    }
-                    if matches!(
-                        normalized_arrow.end_marker(),
-                        Some(
-                            crate::model::FamilyRelationEndpointMarker::DiamondFilled
-                                | crate::model::FamilyRelationEndpointMarker::DiamondOpen
-                        )
-                    ) {
-                        match tgt_side {
-                            ClassPortSide::Bottom => ny2 += DIAMOND_PUSH,
-                            ClassPortSide::Top => ny2 -= DIAMOND_PUSH,
-                            _ => {}
-                        }
-                    }
-                    // Keep vertical anchors inside node x-bounds.
-                    nx1 = nx1.clamp(from.x, from.x + from.w);
-                    nx2 = nx2.clamp(to.x, to.x + to.w);
+                    // `lat_offset`. Diamond markers attach flush on the box
+                    // border via `refX="13" orient="auto-start-reverse"`.
+                    let nx1 = first.0.clamp(from.x, from.x + from.w);
+                    let ny1 = if src_bot { from.y + from.h } else { from.y };
+                    let nx2 = last.0.clamp(to.x, to.x + to.w);
+                    let ny2 = if tgt_top { to.y } else { to.y + to.h };
                     x1 = nx1;
                     y1 = ny1;
                     x2 = nx2;
@@ -894,10 +862,10 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                     }
                 }
             }
-            // For class diagrams with diamond markers pushed outward by
-            // `DIAMOND_PUSH`, keep the first/last horizontal bend strictly
-            // beyond the 14px diamond glyph so the horizontal segment never
-            // exits through the middle of the diamond.
+            // For class diagrams with diamond markers attached flush to the
+            // box border, keep the first/last horizontal bend strictly beyond
+            // the 14px diamond glyph so the horizontal segment never exits
+            // through the middle of the diamond.
             if preserved_vertical_ports && pts.len() >= 4 && (y2 - y1).abs() >= 28 {
                 let start_diamond = matches!(
                     normalized_arrow.start_marker(),

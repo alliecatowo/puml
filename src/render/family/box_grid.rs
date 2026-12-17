@@ -306,6 +306,7 @@ fn render_box_grid_artifact(doc: &FamilyDocument, family: &str) -> RenderArtifac
         group_label_reserve: None,
         separate_channel_tracks: false,
         shared_source_port_edges: std::collections::BTreeSet::new(),
+        ..GlOptions::default()
     };
 
     // Run hierarchical layout
