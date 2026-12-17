@@ -113,6 +113,11 @@ pub struct LayoutOptions {
     /// multiple ranks and the collision resolver would otherwise push groups
     /// far to the right instead of allowing natural overlap at the boundary.
     pub skip_group_collision_resolution: bool,
+    /// Optional target maximum row width (px) for wrapping wide single ranks
+    /// into balanced multi-row bands (e.g. wide disconnected or fan-out class
+    /// diagrams).  When `None`, preserves the legacy grouped-rank wrapping
+    /// heuristic.
+    pub max_rank_width: Option<f64>,
 }
 
 impl Default for LayoutOptions {
@@ -126,6 +131,7 @@ impl Default for LayoutOptions {
             canvas_right_margin: None,
             stack_staggered_group_collisions: false,
             skip_group_collision_resolution: false,
+            max_rank_width: None,
         }
     }
 }

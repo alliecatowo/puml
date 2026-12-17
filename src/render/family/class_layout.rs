@@ -8,8 +8,7 @@ use super::projections::class_projection_extra_height;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn class_run_layout(
     document: &FamilyDocument,
-    node_heights: &[(String, i32)],
-    node_width: i32,
+    node_sizes: &[(String, i32, i32)],
     col_count: i32,
     col_gap: i32,
     row_gap: i32,
@@ -57,17 +56,16 @@ pub(super) fn class_run_layout(
     let gl_nodes: Vec<GlNodeSize> = document
         .nodes
         .iter()
-        .zip(node_heights.iter())
-        .map(|(node, (_key, h))| {
+        .zip(node_sizes.iter())
+        .map(|(node, (_key, w, h))| {
             let key = node.alias.clone().unwrap_or_else(|| node.name.clone());
             let parent = node_to_gl_group
                 .get(&key)
                 .or_else(|| node_to_gl_group.get(&node.name))
                 .cloned();
-            let width = class_node_width(node.kind, node_width);
             GlNodeSize {
                 id: key,
-                width: width as f64,
+                width: *w as f64,
                 height: *h as f64,
                 parent,
             }
@@ -149,38 +147,33 @@ pub(super) fn class_run_layout(
             .count()
             * 2
             >= document.nodes.len();
+    let has_labeled_relations = document.relations.iter().any(|r| {
+        r.label.as_deref().is_some_and(|l| !l.trim().is_empty())
+            || r.stereotype
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    });
+    let max_node_h = node_sizes.iter().map(|(_, _, h)| *h).max().unwrap_or(60);
     let rank_separation = if is_usecase {
-        // Retune for PlantUML-equivalent density (#1359): rank_separation =
-        // max_node_height + row_gap ensures adjacent ranks never overlap
-        // (the layout engine requires gap > 8px between rank bottom and next
-        // rank top).  row_gap=20 gives ~20px inter-rank clearance.
-        let max_node_h = node_heights.iter().map(|(_, h)| *h).max().unwrap_or(60) as f64;
-        max_node_h + row_gap as f64
-    } else if is_class_diagram || is_c4_diagram {
-        // Class density retune (#1427) / C4 parity (#1467): rank_separation is
-        // the pure bottom-to-top gap between adjacent rank rows.  The graph-
-        // layout engine (coordinates.rs) already adds `max_node_height` per
-        // row-advance step, so we pass only the inter-node whitespace here.
-        // PlantUML's C4 layout uses tight ~20px inter-rank spacing.
+        (max_node_h + row_gap) as f64
+    } else if is_class_diagram {
+        if has_labeled_relations {
+            (row_gap as f64).max(52.0)
+        } else {
+            row_gap as f64
+        }
+    } else if is_c4_diagram {
         row_gap as f64
     } else {
-        // Object diagrams (and any other family routed through this renderer):
-        // preserve the pre-#1427 formula pending their own retune (#1425).
-        (row_gap + node_heights.iter().map(|(_, h)| *h).max().unwrap_or(60)) as f64
+        (row_gap + max_node_h) as f64
     };
     let gl_options = GlOptions {
         rank_separation,
-        // PlantUML C4 layout uses tight inter-node horizontal spacing (~30px)
-        // matching the container grid; halve the default node_separation for
-        // C4 diagrams so adjacent containers/systems sit closer together.
         node_separation: if is_c4_diagram {
             (col_gap as f64 * 0.5).max(20.0)
         } else {
             col_gap as f64
         },
-        // Object, usecase, and C4 diagrams use tighter group padding (8px) to
-        // match PlantUML's compact spacing; class diagrams use 16px
-        // (#1425, #1359, #1467).
         group_padding: if is_object || is_usecase || is_c4_diagram {
             8.0
         } else {
@@ -188,16 +181,10 @@ pub(super) fn class_run_layout(
         },
         direction: crate::render::graph_layout::Direction::TopDown,
         canvas_margin: (margin_top + title_block_height + group_top_reserve) as f64,
-        // Right-side gutter only needs margin_x (32px); canvas_margin also absorbs
-        // title height and group-label tabs which are only needed vertically.
         canvas_right_margin: Some(margin_x as f64),
-        // Usecase groups (system boundaries) can stack vertically instead of
-        // spreading horizontally when groups collide at different vertical positions.
-        stack_staggered_group_collisions: false,
-        // Skip group collision resolution for usecase: multi-rank groups cause
-        // excessive horizontal spread when collision resolver pushes them apart.
-        // PlantUML allows boundary groups to overlap at edges (#1359).
+        stack_staggered_group_collisions: is_class_diagram,
         skip_group_collision_resolution: is_usecase,
+        max_rank_width: is_class_diagram.then_some(1150.0),
     };
 
     let mut gl_result = layout_hierarchical(&gl_nodes, &gl_edges, &gl_options);
@@ -262,7 +249,8 @@ pub(super) fn class_run_layout(
     } else {
         (total_nodes + col_count - 1) / col_count
     };
-    let max_row_height = node_heights.iter().map(|(_, h)| *h).max().unwrap_or(60);
+    let max_row_height = node_sizes.iter().map(|(_, _, h)| *h).max().unwrap_or(60);
+    let fallback_node_width = node_sizes.iter().map(|(_, w, _)| *w).max().unwrap_or(150);
     let mut fallback_row_y_offsets: Vec<i32> = Vec::new();
     {
         let mut y = margin_top + title_block_height + group_top_reserve;
@@ -272,25 +260,24 @@ pub(super) fn class_run_layout(
         }
     }
 
-    for (idx, (node, (_key, h))) in document.nodes.iter().zip(node_heights.iter()).enumerate() {
+    for (idx, (node, (_key, w, h))) in document.nodes.iter().zip(node_sizes.iter()).enumerate() {
         let key = node.alias.clone().unwrap_or_else(|| node.name.clone());
         let (nx, ny) = if let Some(&(lx, ly)) = gl_result.node_positions.get(&key) {
             (lx as i32, ly as i32)
         } else {
             let col = (idx as i32) % col_count;
             let row = (idx as i32) / col_count;
-            let fx = margin_x + col * (node_width + col_gap);
+            let fx = margin_x + col * (fallback_node_width + col_gap);
             let fy = fallback_row_y_offsets
                 .get(row as usize)
                 .copied()
                 .unwrap_or(margin_top + title_block_height);
             (fx, fy)
         };
-        let width = class_node_width(node.kind, node_width);
         let nb = ClassNodeBox {
             x: nx,
             y: ny,
-            w: width,
+            w: *w,
             h: *h,
             header_h: header_height,
         };

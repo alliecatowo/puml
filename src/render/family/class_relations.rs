@@ -38,6 +38,10 @@ pub(super) struct ClassRelationCtx<'a> {
     /// Used to clamp edge labels so they don't escape into the title band.
     pub(super) canvas_margin_y: i32,
     pub(super) svg_width: i32,
+    /// True for class diagrams (`DiagramKind::Class`). Enables class-specific
+    /// routed vertical-port preservation so cross-rank channel routes are not
+    /// collapsed into diagonal back-into-box stubs (#1548).
+    pub(super) is_class_diagram: bool,
     /// True when every node is an `Object` (object diagram).  In object diagrams
     /// relation labels are expected to stay near the edge midpoint (centred on
     /// the vertical line), so the box-clearance x-nudge is suppressed.
@@ -652,13 +656,134 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                     .get(&format!("r{rel_idx}"))
                     .filter(|p| p.len() >= 2)
                     .map(|p| {
-                        p.iter()
-                            .map(|&(px, py)| (px as i32 + off_x, py as i32 + off_y))
-                            .collect()
+                        let mut raw: Vec<(i32, i32)> =
+                            p.iter().map(|&(px, py)| (px as i32, py as i32)).collect();
+                        // Ensure the router polyline is oriented from `from` → `to`
+                        // even if `normalize_relation_endpoints` swapped endpoints.
+                        if raw.len() >= 2 {
+                            let from_cx = from.x + from.w / 2;
+                            let from_cy = from.y + from.h / 2;
+                            let to_cx = to.x + to.w / 2;
+                            let to_cy = to.y + to.h / 2;
+                            let p0 = raw[0];
+                            let pn = *raw.last().unwrap_or(&p0);
+                            let d_norm = (p0.0 - from_cx).abs()
+                                + (p0.1 - from_cy).abs()
+                                + (pn.0 - to_cx).abs()
+                                + (pn.1 - to_cy).abs();
+                            let d_rev = (p0.0 - to_cx).abs()
+                                + (p0.1 - to_cy).abs()
+                                + (pn.0 - from_cx).abs()
+                                + (pn.1 - from_cy).abs();
+                            if d_rev < d_norm {
+                                raw.reverse();
+                            }
+                        }
+                        raw
                     })
             } else {
                 None
             };
+        // For cross-rank class edges whose router path already exits and enters
+        // top/bottom ports, preserve those vertical ports instead of letting
+        // `pick_port` replace them with horizontal side ports (mirrors #1327
+        // in box_grid_edges.rs and fixes #1548 diagonal stub corruption).
+        let vertically_separated = from.y + from.h <= to.y || to.y + to.h <= from.y;
+        let preserved_vertical_ports = if ctx.is_class_diagram
+            && vertically_separated
+            && !from_anchor.is_row_port
+            && !to_anchor.is_row_port
+        {
+            if let Some(ref pts) = ortho_pts {
+                let first = pts[0];
+                let last = *pts.last().unwrap_or(&first);
+                let src_top = (first.1 - from.y).abs() <= 4;
+                let src_bot = (first.1 - (from.y + from.h)).abs() <= 4;
+                let tgt_top = (last.1 - to.y).abs() <= 4;
+                let tgt_bot = (last.1 - (to.y + to.h)).abs() <= 4;
+                if (src_top || src_bot) && (tgt_top || tgt_bot) {
+                    let src_side = if src_bot {
+                        ClassPortSide::Bottom
+                    } else {
+                        ClassPortSide::Top
+                    };
+                    let tgt_side = if tgt_top {
+                        ClassPortSide::Top
+                    } else {
+                        ClassPortSide::Bottom
+                    };
+                    let mut nx1 = (first.0 + lat_offset).clamp(from.x, from.x + from.w);
+                    let mut ny1 = if src_bot { from.y + from.h } else { from.y };
+                    let mut nx2 = (last.0 + lat_offset).clamp(to.x, to.x + to.w);
+                    let mut ny2 = if tgt_top { to.y } else { to.y + to.h };
+                    if matches!(
+                        normalized_arrow.start_marker(),
+                        Some(
+                            crate::model::FamilyRelationEndpointMarker::DiamondFilled
+                                | crate::model::FamilyRelationEndpointMarker::DiamondOpen
+                        )
+                    ) {
+                        match src_side {
+                            ClassPortSide::Bottom => ny1 += DIAMOND_PUSH,
+                            ClassPortSide::Top => ny1 -= DIAMOND_PUSH,
+                            _ => {}
+                        }
+                    }
+                    if matches!(
+                        normalized_arrow.end_marker(),
+                        Some(
+                            crate::model::FamilyRelationEndpointMarker::DiamondFilled
+                                | crate::model::FamilyRelationEndpointMarker::DiamondOpen
+                        )
+                    ) {
+                        match tgt_side {
+                            ClassPortSide::Bottom => ny2 += DIAMOND_PUSH,
+                            ClassPortSide::Top => ny2 -= DIAMOND_PUSH,
+                            _ => {}
+                        }
+                    }
+                    // Keep vertical anchors inside node x-bounds.
+                    nx1 = nx1.clamp(from.x, from.x + from.w);
+                    nx2 = nx2.clamp(to.x, to.x + to.w);
+                    x1 = nx1;
+                    y1 = ny1;
+                    x2 = nx2;
+                    y2 = ny2;
+                    from_anchor = ClassEndpointAnchor {
+                        x: x1,
+                        y: y1,
+                        side: src_side,
+                        is_row_port: false,
+                    };
+                    to_anchor = ClassEndpointAnchor {
+                        x: x2,
+                        y: y2,
+                        side: tgt_side,
+                        is_row_port: false,
+                    };
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if let Some(ref mut pts) = ortho_pts {
+            let (shift_x, shift_y) = if preserved_vertical_ports {
+                (lat_offset, 0)
+            } else {
+                (off_x, off_y)
+            };
+            if shift_x != 0 || shift_y != 0 {
+                for p in pts.iter_mut() {
+                    p.0 += shift_x;
+                    p.1 += shift_y;
+                }
+            }
+        }
         if let Some(row_port_pts) =
             class_route_with_row_ports(from_anchor, to_anchor, ortho_pts.as_deref())
         {
@@ -1079,6 +1204,11 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                         // on the edge. class_nudge_label_x will push right only if the
                         // label would actually overlap a node box.
                         (label_mx, label_my, true)
+                    } else if ctx.is_class_diagram {
+                        // `label_my` already sits 12px above the horizontal channel
+                        // segment from line 871; avoid subtracting another 14px which
+                        // would push the label into the bottom of the upper-rank box.
+                        (label_mx, label_my, false)
                     } else {
                         (label_mx, label_my - 14, false)
                     }

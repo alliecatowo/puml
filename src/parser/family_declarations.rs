@@ -52,15 +52,17 @@ pub(crate) fn parse_named_family_decl(line: &str, keyword: &str) -> Option<Famil
         (trimmed.trim().to_string(), false)
     };
 
-    let (name_raw, alias_raw, tags) = if let Some((lhs, rhs)) = trimmed.split_once(" as ") {
-        let (alias_raw, tags) = split_family_decl_trailing_tags(rhs);
-        (lhs.trim().to_string(), Some(alias_raw), tags)
-    } else {
-        let (name_raw, tags) = split_family_decl_trailing_tags(&trimmed);
-        (name_raw, None, tags)
-    };
+    let (without_tags, tags) = split_family_decl_trailing_tags(&trimmed);
+    let (without_heritage, heritage) = split_declaration_heritage(&without_tags);
+    let (name_raw, alias_raw) =
+        if let Some(as_idx) = find_top_level_keyword(&without_heritage, " as ") {
+            let lhs = without_heritage[..as_idx].trim();
+            let rhs = without_heritage[as_idx + 4..].trim();
+            (lhs.to_string(), Some(rhs.to_string()))
+        } else {
+            (without_heritage, None)
+        };
 
-    let (name_raw, heritage) = split_declaration_heritage(&name_raw);
     let (name_without_stereotypes, stereotypes) = strip_declaration_stereotypes(&name_raw);
     let name = clean_family_decl_ident(&name_without_stereotypes);
     if name.is_empty() {

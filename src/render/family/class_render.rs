@@ -88,10 +88,51 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         .map(|frame| frame.depth)
         .max()
         .unwrap_or(0);
-    // Auto-size node_width from longest member text / node name (fix #572).
-    // char_width=7px (monospace), padding=24px (accounts for left+right insets).
-    // Upper clamp raised to 600 so long member lines are never truncated.
-    let node_width: i32 = {
+    // Auto-size node widths from display name / member text (fix #572, #1548).
+    // Class diagrams size each node individually to its own content so compact
+    // helper classes (e.g. Node<T>) aren't stretched to match the widest class
+    // in the diagram; object/usecase/C4 retain uniform width sizing.
+    let node_widths: Vec<i32> = if is_class_diagram {
+        document
+            .nodes
+            .iter()
+            .map(|n| {
+                let name_px = if n.kind == FamilyNodeKind::Note {
+                    n.label
+                        .as_deref()
+                        .unwrap_or(&n.name)
+                        .lines()
+                        .map(|line| crate::render::text_metrics::monospace_width(line, 7) + 28)
+                        .max()
+                        .unwrap_or(density.class_box_min_width)
+                } else {
+                    class_node_display_name(n, document.namespace_separator.as_deref())
+                        .chars()
+                        .count() as i32
+                        * 8
+                        + 44
+                };
+                let member_px = n
+                    .members
+                    .iter()
+                    .filter(|m| !m.text.starts_with('\x1f'))
+                    .map(|m| {
+                        let t = m.text.trim();
+                        if t.starts_with("<<") && t.ends_with(">>") {
+                            (t.chars().count() as i32) * 6 + 24
+                        } else {
+                            crate::render::text_metrics::monospace_width(t, 7) + 28
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let base_w = name_px
+                    .max(member_px)
+                    .clamp(density.class_box_min_width, 600);
+                super::class_layout::class_node_width(n.kind, base_w)
+            })
+            .collect()
+    } else {
         let name_px = document
             .nodes
             .iter()
@@ -111,25 +152,19 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             .map(|m| crate::render::text_metrics::monospace_width(&m.text, 7) + 24)
             .max()
             .unwrap_or(0);
-        // Class density retune (#1427): tighten minimum box width for class
-        // diagrams only.  Object/usecase retain the old 160px floor.
-        let min_w = if is_class_diagram {
-            density.class_box_min_width
-        } else {
-            160
-        };
-        let base_w = name_px.max(member_px).clamp(min_w, 600);
-        // Retune for usecase density (#1359): ovals are much smaller than class
-        // boxes; cap usecase node width at 120 to match PlantUML oval sizing.
-        // Retune for object density (#1425): cap object node width to
-        // OBJECT_NODE_WIDTH_MAX to match PlantUML's tighter object box sizing.
-        if is_real_usecase_layout(document) {
+        let base_w = name_px.max(member_px).clamp(160, 600);
+        let uniform_w = if is_real_usecase_layout(document) {
             base_w.min(120)
         } else if is_object {
             base_w.min(density.object_node_width_max)
         } else {
             base_w
-        }
+        };
+        document
+            .nodes
+            .iter()
+            .map(|n| super::class_layout::class_node_width(n.kind, uniform_w))
+            .collect()
     };
     // Reserve enough horizontal gap for the longest relation label so object
     // edge labels stay clear of adjacent box borders (#564, #484).
@@ -162,7 +197,9 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     let col_gap: i32 = if is_usecase {
         30
     } else if is_class_diagram {
-        density.class_col_gap.max(relation_label_gap)
+        // Cap label-driven horizontal spread on class diagrams so a single long
+        // vertical edge label does not inflate every inter-column gutter (#1548).
+        density.class_col_gap.max(relation_label_gap.min(80))
     } else if is_object {
         density.object_col_gap.max(relation_label_gap)
     } else {
@@ -268,11 +305,16 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         })
         .collect();
 
+    let node_sizes: Vec<(String, i32, i32)> = node_heights
+        .into_iter()
+        .zip(node_widths)
+        .map(|((key, h), w)| (key, w, h))
+        .collect();
+
     // ── Hierarchical layout + node_boxes population ─────────────────────────────
     let (gl_result_class, node_boxes) = class_run_layout(
         document,
-        &node_heights,
-        node_width,
+        &node_sizes,
         col_count,
         col_gap,
         row_gap,
@@ -606,6 +648,7 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             margin_top,
             canvas_margin_y: margin_top + title_block_height + group_top_reserve,
             svg_width,
+            is_class_diagram,
             is_object_diagram,
             edge_routing: document.edge_routing,
             is_usecase_layout: is_usecase,

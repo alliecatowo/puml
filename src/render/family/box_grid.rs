@@ -302,6 +302,7 @@ fn render_box_grid_artifact(doc: &FamilyDocument, family: &str) -> RenderArtifac
         stack_staggered_group_collisions: family == "component"
             && (has_lollipop_endpoint || has_interface_endpoint),
         skip_group_collision_resolution: false,
+        max_rank_width: None,
     };
 
     // Run hierarchical layout
