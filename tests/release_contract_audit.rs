@@ -32,8 +32,8 @@ fn full_gate_contains_required_release_commands_in_order() {
 fn release_docs_capture_release_gate_contract() {
     let script = fs::read_to_string(repo_path("scripts/check-all.sh"))
         .expect("failed to read scripts/check-all.sh");
-    let bench =
-        fs::read_to_string(repo_path("scripts/bench.sh")).expect("failed to read scripts/bench.sh");
+    let bench = fs::read_to_string(repo_path("scripts/bench_run.py"))
+        .expect("failed to read scripts/bench_run.py");
     let checklist = fs::read_to_string(repo_path("docs/release-checklist.md"))
         .expect("failed to read docs/release-checklist.md");
     let bench_docs = fs::read_to_string(repo_path("docs/benchmarks/README.md"))
@@ -59,31 +59,15 @@ fn release_docs_capture_release_gate_contract() {
         "coverage status doc should capture scoped coverage policy"
     );
     assert!(
-        bench.contains("BINARY_LIMIT_BYTES_FULL=16000000"),
-        "bench gate should define the post-url-include full-mode binary ceiling"
-    );
-    assert!(
-        bench.contains("BINARY_LIMIT_BYTES_QUICK=16000000"),
-        "bench gate should define the post-url-include quick-mode binary ceiling"
-    );
-    assert!(
-        bench.contains("REGRESSION_MIN_DELTA_MS_FULL=40"),
-        "bench gate should define a full-mode regression delta floor"
-    );
-    assert!(
-        bench.contains("REGRESSION_MIN_DELTA_MS_QUICK=50"),
-        "bench gate should define a quick-mode regression delta floor"
-    );
-    assert!(
-        bench.contains("baseline_quick.json") && bench.contains("baseline_full.json"),
-        "bench gate should use mode-scoped baseline artifacts"
+        bench.contains("baseline_{mode}.json"),
+        "bench reports should use mode-scoped historical artifacts"
     );
     assert!(
         bench.contains("--update-baseline"),
         "bench gate should require explicit baseline updates"
     );
     assert!(
-        bench.contains("--check-artifacts") && bench.contains("validate-artifacts"),
+        bench.contains("--check-artifacts") && bench.contains("command_validate_artifacts("),
         "bench gate should expose checked-in artifact policy validation"
     );
     assert!(

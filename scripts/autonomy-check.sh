@@ -62,9 +62,9 @@ else
 fi
 
 echo "[autonomy] benchmark step ${BENCH_FLAGS[*]:-(default)}"
-bash ./scripts/bench.sh "${BENCH_FLAGS[@]}"
+bash ./scripts/bench.sh ${BENCH_FLAGS[@]+"${BENCH_FLAGS[@]}"}
 
 echo "[autonomy] harness step ${PARITY_FLAGS[*]:-(default)}"
-bash ./scripts/harness-check.sh "${PARITY_FLAGS[@]}"
+bash ./scripts/harness-check.sh ${PARITY_FLAGS[@]+"${PARITY_FLAGS[@]}"}
 
 echo "[autonomy] complete"
