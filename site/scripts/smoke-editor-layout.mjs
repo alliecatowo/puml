@@ -194,11 +194,37 @@ async function checkPreviewRecovery(page, { source, preview, render, download, d
   assert(await diagnostics.isHidden());
 
   const failed = new URL('examples/sequence/01_basic.puml', base).href;
-  await page.route(failed, (route) => route.fulfill({ status: 404 }));
-  await example.selectOption('sequence/01_basic');
-  await page.getByRole('status').filter({ hasText: /Failed to load/ }).waitFor();
-  assert.equal(await example.inputValue(), '');
-  assert.match(await source.innerText(), /recovered/);
+  let finishExample;
+  const holdExample = new Promise((resolve) => { finishExample = resolve; });
+  await page.route(failed, async (route) => {
+    await holdExample;
+    await route.fulfill({ status: 404 });
+  });
+  try {
+    const requested = page.waitForRequest(failed);
+    await example.selectOption('sequence/01_basic');
+    await requested;
+    const title = await example.locator('option:checked').innerText();
+    await page.locator('#editor-status-text').filter({ hasText: title }).waitFor();
+    assert.match(await page.locator('#editor-status-text').innerText(), /^Loading /);
+    assert.match(await source.innerText(), /recovered/);
+    assert(await download.isDisabled(), 'loading an example blocks the previous download');
+
+    await render.click();
+    await page.locator('#preview-host[aria-busy="false"]').waitFor();
+    assert(await download.isDisabled(), 'rendering while an example is pending must not re-enable download');
+    const downloadCount = downloads.length;
+    await source.focus();
+    await page.keyboard.press('ControlOrMeta+s');
+    finishExample();
+    await page.getByRole('status').filter({ hasText: /Failed to load/ }).waitFor();
+    assert.equal(downloads.length, downloadCount, 'keyboard export must stay blocked until the load settles');
+    assert.equal(await example.inputValue(), '');
+    assert.match(await source.innerText(), /recovered/);
+    assert(await download.isEnabled(), 'failed example restores the current download');
+  } finally {
+    finishExample();
+  }
   await page.unroute(failed);
 
   await page.addInitScript(() => {
@@ -225,6 +251,13 @@ async function checkPageDownloads(page, { source, dialect, preview, render, down
   await picker.waitFor();
   assert.equal(await picker.inputValue(), '1');
   if (mobile) assert((await picker.boundingBox()).height >= 44);
+  if (!mobile) {
+    await source.focus();
+    await page.keyboard.press('Tab');
+    assert(await picker.evaluate((node) => node === document.activeElement),
+      'Tab must reach the page selector when multiple pages are available');
+  }
+  // Headless browsers do not consistently expose the native option popup.
   await picker.selectOption({ label: 'Page 2 of 2' });
   await preview.filter({ hasText: 'page-two' }).waitFor();
   assert.equal(await page.locator('#preview-host > svg').count(), 1);

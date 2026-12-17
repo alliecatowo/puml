@@ -200,6 +200,21 @@ const langCompartment = new Compartment();
 let currentExampleSource = null;
 let currentExampleId = '';
 let exampleRevision = 0;
+let examplePending = false;
+let previewDownloadReady = false;
+
+function updateDownloadAvailability() {
+  document.getElementById('download-btn').disabled = examplePending || !previewDownloadReady;
+}
+
+function cancelPendingExample() {
+  if (!examplePending) return;
+  exampleRevision++;
+  examplePending = false;
+  document.getElementById('example-picker').value = currentExampleId;
+  updateDownloadAvailability();
+  setStatus('editor', 'Ready. Ctrl/⌘+Enter to render.', 'ok');
+}
 
 async function init() {
   base = siteBaseUrl();
@@ -237,7 +252,7 @@ async function init() {
     picker.addEventListener('change', async (e) => {
       const id = e.target.value;
       if (!id) {
-        exampleRevision++;
+        cancelPendingExample();
         picker.value = currentExampleId;
         return;
       }
@@ -260,9 +275,9 @@ async function init() {
     const text = view.state.doc.toString();
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('editor', `Copied ${text.length} chars to clipboard.`, 'ok', true);
+      if (!examplePending) setStatus('editor', `Copied ${text.length} chars to clipboard.`, 'ok', true);
     } catch {
-      setStatus('editor', 'Clipboard unavailable.', 'warn', true);
+      if (!examplePending) setStatus('editor', 'Clipboard unavailable.', 'warn', true);
     }
   });
 
@@ -302,11 +317,10 @@ async function init() {
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             // An edit or reset must win over a still-loading example.
-            exampleRevision++;
-            picker.value = currentExampleId;
             const text = u.state.doc.toString();
             try { localStorage.setItem(STORAGE_KEY, text); } catch {}
             scheduleAutoRender();
+            cancelPendingExample();
           }
         }),
       ],
@@ -332,7 +346,8 @@ let previewRevision = 0;
 
 function invalidatePreview() {
   clearTimeout(renderTimer);
-  document.getElementById('download-btn').disabled = true;
+  previewDownloadReady = false;
+  updateDownloadAvailability();
   document.getElementById('page-picker').disabled = true;
   document.getElementById('preview-host').setAttribute('aria-busy', 'true');
   return ++previewRevision;
@@ -357,15 +372,21 @@ async function openExampleById(id) {
   const [family, name] = id.split('/');
   const ex = manifest.examples.find((e) => e.family === family && e.name === name);
   if (!ex) {
+    examplePending = false;
+    updateDownloadAvailability();
     picker.value = currentExampleId;
     setStatus('editor', `Unknown example: ${id}`, 'bad', true);
     return;
   }
+  examplePending = true;
+  updateDownloadAvailability();
+  setStatus('editor', `Loading ${ex.familyLabel} / ${ex.title}…`, 'warn');
   try {
     const res = await fetch(assetUrl(base, ex.pumlPath));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     if (revision !== exampleRevision) return;
+    examplePending = false;
     currentExampleId = id;
     document.getElementById('page-picker').selectedIndex = 0;
     // Record source so Reset can restore the example (bug 2).
@@ -375,6 +396,8 @@ async function openExampleById(id) {
     render();
   } catch (e) {
     if (revision !== exampleRevision) return;
+    examplePending = false;
+    updateDownloadAvailability();
     picker.value = currentExampleId;
     setStatus('editor', `Failed to load ${id}: ${e.message}`, 'bad', true);
   }
@@ -431,7 +454,8 @@ async function render() {
     if (includeErrors.length) {
       setStatus('preview', 'Incomplete preview. Check include diagnostics.', 'warn');
     } else {
-      document.getElementById('download-btn').disabled = !previewHost.querySelector('svg');
+      previewDownloadReady = Boolean(previewHost.querySelector('svg'));
+      updateDownloadAvailability();
       setStatus('preview', statusMsg, 'ok');
     }
     showDiagnosticsPanel(includeDiags);
