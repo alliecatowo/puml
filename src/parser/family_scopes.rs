@@ -103,9 +103,8 @@ pub(crate) fn parse_class_scoping_block(
 
     // rectangle "Label" { ... } — used in usecase diagrams as system boundary frames (fix #479)
     if lower.starts_with("rectangle ") && line.trim_end().ends_with('{') {
-        let rest = line.strip_prefix("rectangle ").unwrap_or("").trim();
-        let label_raw = rest.trim_end_matches('{').trim();
-        let label = clean_ident(label_raw.trim_matches('"'));
+        let rest = line["rectangle ".len()..].trim();
+        let (label, fill_color) = parse_scoped_rectangle_header(rest);
         let end_idx = find_scoping_block_end(lines, start);
         if end_idx == start {
             return Err(Diagnostic::error(
@@ -121,7 +120,7 @@ pub(crate) fn parse_class_scoping_block(
                 label: if label.is_empty() { None } else { Some(label) },
                 members: content.members,
                 relations: content.relations,
-                fill_color: None,
+                fill_color,
             },
             end_idx,
         )));
@@ -176,21 +175,24 @@ pub(crate) fn collect_scoped_class_group_content(
             idx += 1;
             continue;
         }
-        if (lower.starts_with("package ") || lower.starts_with("namespace "))
+        if (lower.starts_with("package ")
+            || lower.starts_with("namespace ")
+            || lower.starts_with("rectangle "))
             && line.trim_end().ends_with('{')
         {
             let keyword = if lower.starts_with("package ") {
                 "package"
-            } else {
+            } else if lower.starts_with("namespace ") {
                 "namespace"
+            } else {
+                "rectangle"
             };
-            let label = clean_ident(
-                line[keyword.len()..]
-                    .trim()
-                    .trim_end_matches('{')
-                    .trim()
-                    .trim_matches('"'),
-            );
+            let rest = line[keyword.len()..].trim();
+            let label = if keyword == "rectangle" {
+                parse_scoped_rectangle_header(rest).0
+            } else {
+                clean_ident(rest.trim_end_matches('{').trim().trim_matches('"'))
+            };
             let nested_end = find_scoping_block_end(lines, idx);
             if nested_end > idx {
                 let mut nested_scope = scope.to_vec();
@@ -204,6 +206,40 @@ pub(crate) fn collect_scoped_class_group_content(
                 idx = nested_end + 1;
                 continue;
             }
+        }
+        if let Some(decl) = parse_colon_actor_decl(line) {
+            let FamilyDeclParts {
+                name,
+                alias,
+                fill_color,
+                style_members,
+                business,
+                ..
+            } = decl;
+            let has_alias = alias.is_some();
+            let id = alias.unwrap_or_else(|| name.clone());
+            let mut encoded = qualify_scoped_identifier(id, scope);
+            if has_alias {
+                encoded.push('\t');
+                encoded.push_str(&name);
+            }
+            encoded.push('\t');
+            encoded.push_str("<<actor>>");
+            if business {
+                encoded.push('\t');
+                encoded.push_str("<<business>>");
+            }
+            if let Some(fill_color) = fill_color {
+                encoded.push('\t');
+                encoded.push_str(&format!("\x1fstyle:fill:{fill_color}"));
+            }
+            for style_member in style_members {
+                encoded.push('\t');
+                encoded.push_str(&style_member);
+            }
+            content.members.push(encoded);
+            idx += 1;
+            continue;
         }
         if let Some(decl) = parse_parenthesized_usecase_decl(line) {
             let FamilyDeclParts {
@@ -495,4 +531,44 @@ pub(crate) fn qualify_scoped_relation(mut rel: FamilyRelation, scope: &[String])
     rel.from = qualify_scoped_identifier(rel.from, scope);
     rel.to = qualify_scoped_identifier(rel.to, scope);
     rel
+}
+
+/// Parse the header portion after `rectangle ` and before `{`, handling:
+/// - `rectangle "Customer Portal" {`
+/// - `rectangle "Customer Portal" as CP {`
+/// - `rectangle "Customer Portal" as CP #AliceBlue {`
+/// - `rectangle SystemBoundary #LightBlue {`
+fn parse_scoped_rectangle_header(rest: &str) -> (String, Option<String>) {
+    let header = rest.trim_end_matches('{').trim();
+    let (without_color, fill_color) = if let Some(hash_idx) = header.rfind('#') {
+        let candidate = header[hash_idx..].trim();
+        let before = header[..hash_idx].trim();
+        // Only treat `#...` as a trailing color token when outside quotes and
+        // containing no whitespace.
+        let in_quotes = before.chars().filter(|&c| c == '"').count() % 2 == 1;
+        if !in_quotes && !candidate.contains(char::is_whitespace) && candidate.len() > 1 {
+            (before, Some(candidate.to_string()))
+        } else {
+            (header, None)
+        }
+    } else {
+        (header, None)
+    };
+    let label = if let Some(after_open) = without_color.strip_prefix('"') {
+        if let Some(close_idx) = after_open.find('"') {
+            after_open[..close_idx].trim().to_string()
+        } else {
+            clean_ident(without_color.trim_matches('"'))
+        }
+    } else {
+        // Strip optional `as <alias>` on unquoted rectangle headers.
+        let lower = without_color.to_ascii_lowercase();
+        let core = if let Some(as_idx) = lower.find(" as ") {
+            without_color[..as_idx].trim()
+        } else {
+            without_color
+        };
+        clean_ident(core)
+    };
+    (label, fill_color)
 }
