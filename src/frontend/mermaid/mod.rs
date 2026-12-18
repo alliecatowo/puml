@@ -9,7 +9,7 @@ mod sequence;
 mod state;
 
 use class::adapt_mermaid_classdiagram;
-use common::{result_from_adapted, strip_mermaid_comment};
+use common::strip_mermaid_comment;
 use er::adapt_mermaid_erdiagram;
 use flowchart::adapt_mermaid_flowchart;
 use sequence::adapt_mermaid_sequence;
@@ -43,7 +43,7 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let lower = directive.to_ascii_lowercase();
     // Route by leading directive keyword.
     if lower == "sequencediagram" {
-        return adapt_mermaid_sequence(source).map(|adapted| result_from_adapted(source, adapted));
+        return adapt_mermaid_sequence(source);
     }
     if lower.starts_with("flowchart ") || lower.starts_with("graph ") {
         return adapt_mermaid_flowchart(source);

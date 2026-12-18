@@ -9,9 +9,10 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let mut block_comment = BlockCommentState::default();
     let mut offset = 0usize;
 
-    for raw_line in source.lines() {
+    for line_with_ending in source.split_inclusive('\n') {
+        let raw_line = line_with_ending.trim_end_matches(['\r', '\n']);
         let span = Span::new(offset, offset + raw_line.len());
-        offset += raw_line.len() + 1;
+        offset += line_with_ending.len();
         let line = strip_picouml_block_comments_from_line(raw_line, span, &mut block_comment);
         let trimmed = line.trim();
 

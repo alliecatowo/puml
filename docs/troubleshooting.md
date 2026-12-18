@@ -18,27 +18,20 @@ rustup component add llvm-tools-preview
 cargo install cargo-llvm-cov
 ```
 
-## Coverage gate fails below 85%
+## Coverage falls below 90%
 
-Symptoms:
-- `cargo llvm-cov --all-features --workspace --fail-under-lines 85` fails.
-
-Fix approach:
-- Inspect low-coverage modules in output.
-- Add focused tests under `tests/` and/or fixtures under `tests/fixtures/`.
-- Re-run `./scripts/check-all.sh`.
-
-Reference: `docs/internal/coverage-status.md`.
+Inspect the scoped coverage report from `./scripts/check-all.sh`. Add tests that
+exercise uncovered behavior, then rerun the gate. See `docs/internal/coverage-status.md`.
 
 ## Benchmark runs are noisy or unavailable
 
-Symptoms:
-- benchmark output varies significantly between runs
-- `hyperfine` not found
+Run `./scripts/bench.sh --quick --enforce-gates` on an idle machine. The Python
+timer measures both releases in the same session. A shallow checkout may lack the
+pinned reference in `scripts/bench_gate.py`. Fetch that commit before running the gate.
 
-Notes:
-- `scripts/bench.sh` automatically falls back to `/usr/bin/time`.
-- For more stable timing, install `hyperfine` and reduce machine load.
+If a reused build fails validation, rebuild with `./scripts/bench.sh --build-only`
+under the same compiler and flags. Inspect the [paired reports](benchmarks/README.md#gate-profiles)
+to see which scenario failed and how far it moved.
 
 ## `--include-root` errors in stdin mode
 
