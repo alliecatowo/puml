@@ -1,10 +1,10 @@
 use super::{EXIT_INTERNAL, EXIT_IO, EXIT_VALIDATION};
 use crate::cli::OutputFormat;
 use puml::output::{
-    render_output_pages_from_artifacts, OutputError, OutputErrorKind, RenderedArtifactOutput,
-    RenderedBinaryOutput,
+    OutputError, OutputErrorKind, RenderedArtifactOutput, RenderedBinaryOutput,
+    render_output_pages_from_artifacts,
 };
-use puml::{render_artifact_pages_from_model, NormalizedDocument};
+use puml::{NormalizedDocument, render_artifact_pages_from_model};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,17 +147,42 @@ pub(super) fn write_files_transactionally(
             ));
         }
         if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
-            if !dir.is_dir() {
-                cleanup_staged_artifacts(&staged_writes);
-                return Err((
-                    EXIT_IO,
-                    format!(
-                        "failed to write '{}': output directory '{}' does not exist; create it first (for example: mkdir -p '{}')",
-                        target.display(),
-                        dir.display(),
-                        dir.display()
-                    ),
-                ));
+            match fs::metadata(dir) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': output path parent '{}' is not a directory",
+                            target.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': output directory '{}' does not exist; create it first (for example: mkdir -p '{}')",
+                            target.display(),
+                            dir.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': cannot access output directory '{}': {e}",
+                            target.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
             }
         }
         let staged = staging_path_for(&target, "stage", pid, idx);

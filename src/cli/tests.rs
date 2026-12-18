@@ -56,6 +56,66 @@ fn missing_output_dir_multi_page_reports_clear_error() {
 }
 
 #[test]
+fn output_parent_regular_file_does_not_suggest_mkdir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = root.join("hello.puml");
+    std::fs::write(&input, "@startuml\nA->B\n@enduml\n").unwrap();
+    let parent_file = root.join("occupied");
+    std::fs::write(&parent_file, "existing").unwrap();
+    let out = parent_file.join("out.svg");
+
+    let cli = Cli::try_parse_from(["puml", input.to_str().unwrap(), "-o", out.to_str().unwrap()])
+        .expect("parse");
+    let (code, msg) = crate::cli_run::run(cli).expect_err("file parent must fail");
+
+    assert_eq!(code, 2, "{msg}");
+    assert!(msg.contains("is not a directory"), "{msg}");
+    assert!(!msg.contains("does not exist"), "{msg}");
+    assert!(!msg.contains("mkdir -p"), "{msg}");
+    assert_eq!(std::fs::read_to_string(&parent_file).unwrap(), "existing");
+}
+
+#[cfg(unix)]
+#[test]
+fn output_parent_permission_denied_does_not_suggest_mkdir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let locked = root.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    let input = root.join("hello.puml");
+    std::fs::write(&input, "@startuml\nA->B\n@enduml\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let probe = locked.join("sub");
+    let enforced = matches!(
+        std::fs::metadata(&probe),
+        Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    );
+    let result = if enforced {
+        let out = probe.join("out.svg");
+        let cli =
+            Cli::try_parse_from(["puml", input.to_str().unwrap(), "-o", out.to_str().unwrap()])
+                .expect("parse");
+        Some(crate::cli_run::run(cli))
+    } else {
+        None
+    };
+
+    let _ = std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700));
+
+    if let Some(res) = result {
+        let (code, msg) = res.expect_err("inaccessible output dir must fail");
+        assert_eq!(code, 2, "{msg}");
+        assert!(msg.contains("cannot access output directory"), "{msg}");
+        assert!(!msg.contains("does not exist"), "{msg}");
+        assert!(!msg.contains("mkdir -p"), "{msg}");
+    }
+}
+
+#[test]
 fn check_conflicts_with_dump() {
     let err = Cli::try_parse_from(["puml", "--check", "--dump", "ast"])
         .expect_err("check + dump should conflict");
