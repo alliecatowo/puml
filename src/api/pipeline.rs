@@ -23,46 +23,38 @@ pub fn parse_with_pipeline_result_options(
     source: &str,
     options: &ParsePipelineOptions,
 ) -> Result<ParsePipelineResult, Diagnostic> {
-    let parser_options = interpret_parser_contract(options)?;
+    parse_with_frontend_map(source, options).map(|(result, _)| result)
+}
 
-    match options.frontend {
+/// Retain the adapter map for compile clients that expose source locations.
+pub(super) fn parse_with_frontend_map(
+    source: &str,
+    options: &ParsePipelineOptions,
+) -> Result<(ParsePipelineResult, Option<crate::SourceMap>), Diagnostic> {
+    let parser_options = interpret_parser_contract(options)?;
+    let adapted = match options.frontend {
         FrontendSelection::Auto | FrontendSelection::Plantuml => {
-            parser::parse_with_options(source, &parser_options).map(|document| {
+            let document = parser::parse_with_options(source, &parser_options)?;
+            return Ok((
                 ParsePipelineResult {
                     document,
                     diagnostics: Vec::new(),
-                }
-            })
+                },
+                None,
+            ));
         }
-        FrontendSelection::Mermaid => {
-            let adapted = frontend::mermaid::adapt(source)?;
-            let frontend::FrontendResult {
-                source: adapted_source,
-                source_map,
-                diagnostics,
-            } = adapted;
-            parser::parse_with_options(&adapted_source, &parser_options)
-                .map_err(|diagnostic| source_map.map_diagnostic(diagnostic))
-                .map(|document| ParsePipelineResult {
-                    document,
-                    diagnostics,
-                })
-        }
-        FrontendSelection::Picouml => {
-            let adapted = frontend::picouml::adapt(source)?;
-            let frontend::FrontendResult {
-                source: adapted_source,
-                source_map,
-                diagnostics,
-            } = adapted;
-            parser::parse_with_options(&adapted_source, &parser_options)
-                .map_err(|diagnostic| source_map.map_diagnostic(diagnostic))
-                .map(|document| ParsePipelineResult {
-                    document,
-                    diagnostics,
-                })
-        }
-    }
+        FrontendSelection::Mermaid => frontend::mermaid::adapt(source)?,
+        FrontendSelection::Picouml => frontend::picouml::adapt(source)?,
+    };
+    let document = parser::parse_with_options(&adapted.source, &parser_options)
+        .map_err(|diagnostic| adapted.source_map.map_diagnostic(diagnostic))?;
+    Ok((
+        ParsePipelineResult {
+            document,
+            diagnostics: adapted.diagnostics,
+        },
+        Some(adapted.source_map),
+    ))
 }
 
 pub fn preprocess_with_pipeline_options(
