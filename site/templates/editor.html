@@ -1,16 +1,18 @@
 {% extends "base.html" %}
 
 {% block title %}Editor &middot; {{ config.title }}{% endblock %}
-{% block description %}Write and preview puml diagrams in your browser.{% endblock %}
+{% block description %}Write and preview PlantUML, PicoUML, and Mermaid diagrams live in your browser.{% endblock %}
+{% block og_title %}Studio editor &middot; {{ config.title }}{% endblock %}
 
 {% block content %}
-<main class="studio">
+<main id="main-content" class="studio" tabindex="-1">
   <div class="container">
     <h1>Studio editor</h1>
     <p class="studio-intro">
-      Write diagram source and preview SVG as you type. The
-      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">puml renderer</a>
-      runs in your browser.
+      Write PlantUML, PicoUML, or Mermaid source and preview SVG live via the in-browser
+      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">WASM renderer</a>.
+      Start with <strong>Load example</strong>, or browse the
+      <a href="{{ get_url(path='/gallery/', trailing_slash=true) }}">gallery</a>.
     </p>
 
     <div class="editor-shell">
@@ -21,7 +23,7 @@
             <a class="preview-jump" href="#preview-pane" aria-label="Jump to preview">Preview &darr;</a>
           </div>
           <div class="pane-controls">
-            <select id="example-picker" aria-label="Example">
+            <select id="example-picker" aria-label="Example" title="Load a built-in example by diagram family">
               <option value="">Load example&hellip;</option>
             </select>
             <button id="reset-btn" type="button" title="Reset to the loaded example">Reset</button>
@@ -29,7 +31,7 @@
           </div>
         </header>
         <div class="editor-host" id="editor-host"></div>
-        <div class="diagnostics-panel" id="diagnostics-panel" hidden></div>
+        <div class="diagnostics-panel" id="diagnostics-panel" role="region" aria-label="Diagnostics" aria-live="polite" hidden></div>
         <div class="status-bar" id="editor-status">
           <span class="dot-status" aria-hidden="true"></span>
           <span id="editor-status-text" role="status">Initializing editor&hellip;</span>
@@ -40,17 +42,17 @@
         <header>
           <div class="pane-heading">
             <h2 id="preview-title">preview.svg</h2>
-            <select id="page-picker" aria-label="Preview page" aria-controls="preview-host" hidden></select>
+            <select id="page-picker" aria-label="Preview page" aria-controls="preview-host" title="Select page for multi-page or multi-block diagrams" hidden></select>
           </div>
           <div class="pane-controls">
-            <select id="frontend-picker" aria-label="Diagram dialect">
+            <select id="frontend-picker" aria-label="Diagram dialect" title="Auto-detect or select PlantUML, PicoUML, or Mermaid">
               <option value="auto">Auto dialect</option>
               <option value="plantuml">PlantUML</option>
               <option value="picouml">PicoUML</option>
               <option value="mermaid">Mermaid</option>
             </select>
-            <button id="render-btn" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">Render</button>
-            <button id="download-btn" type="button" disabled aria-keyshortcuts="Control+S Meta+S">Download SVG</button>
+            <button id="render-btn" type="button" title="Render diagram now (Ctrl/Cmd+Enter)" aria-keyshortcuts="Control+Enter Meta+Enter">Render</button>
+            <button id="download-btn" type="button" disabled title="Download active preview page as SVG (Ctrl/Cmd+S)" aria-keyshortcuts="Control+S Meta+S">Download SVG</button>
           </div>
           <a class="preview-jump source-jump" id="source-jump-link" href="#source-pane" aria-label="Jump to source">Source &uarr;</a>
         </header>
@@ -84,6 +86,41 @@
         </div>
       </section>
     </div>
+
+    <section class="studio-guide" aria-labelledby="studio-guide-title" style="margin-top: 24px;">
+      <h2 id="studio-guide-title" style="font-size: 18px; margin: 0 0 12px;">Quick guide</h2>
+      <div class="feature-grid">
+        <div class="feature">
+          <h3 style="margin-top: 0;">Dialects &amp; examples</h3>
+          <p style="overflow-wrap: anywhere;">
+            <strong>Auto dialect</strong> detects PlantUML (<code>@startuml</code>), PicoUML
+            (<code>@startpicouml</code>), and Mermaid (<code>sequenceDiagram</code>,
+            <code>flowchart</code>, <code>classDiagram</code>, <code>stateDiagram</code>,
+            <code>erDiagram</code>), or pick a dialect explicitly. Pick a starter from
+            <strong>Load example</strong>; <strong>Reset</strong> restores the active example.
+          </p>
+        </div>
+        <div class="feature">
+          <h3 style="margin-top: 0;">Multi-page &amp; includes</h3>
+          <p style="overflow-wrap: anywhere;">
+            Split output with <code>newpage</code> or multiple <code>@startuml</code> blocks to
+            switch pages beside <code>preview.svg</code> and export the active page as SVG.
+            Bundled stdlib includes such as <code>!include &lt;C4/C4_Context&gt;</code> resolve
+            in-browser, and diagnostic links jump straight to the error line.
+          </p>
+        </div>
+        <div class="feature">
+          <h3 style="margin-top: 0;">Keyboard shortcuts</h3>
+          <p style="overflow-wrap: anywhere;">
+            In the editor, press <code>Ctrl/&#8984;+Enter</code> to render now and
+            <code>Ctrl/&#8984;+S</code> to download SVG. Focus the preview to pan with arrow keys
+            (<code>Shift</code> for larger steps), zoom with <code>+</code>/<code>&minus;</code>,
+            <code>F</code> to fit, <code>1</code> for 100%, <code>0</code> to reset view, and
+            <code>Esc</code> to exit full view.
+          </p>
+        </div>
+      </div>
+    </section>
   </div>
 </main>
 {% endblock %}
