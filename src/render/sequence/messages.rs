@@ -1,6 +1,6 @@
 use crate::model::VirtualEndpointKind;
 use crate::scene::MessageLine;
-use crate::theme::{css3_color_to_hex, MessageAlign};
+use crate::theme::{css3_color_to_hex, MessageAlign, SequenceStyle};
 
 pub(super) fn sequence_message_line_style_attrs(m: &MessageLine) -> String {
     if m.style.color.is_none()
@@ -57,6 +57,16 @@ pub(super) fn sequence_message_label_anchor(
         MessageAlign::Center => (((x1 + x2) / 2) + 2, "middle"),
         MessageAlign::Right => (right - 8, "end"),
     }
+}
+
+pub(super) fn sequence_message_label_attrs<'a>(
+    anchor: &str,
+    style: &'a SequenceStyle,
+) -> (String, &'a str) {
+    let color = style.message_font_color_resolved();
+    let base = format!("text-anchor=\"{anchor}\" font-family=\"monospace\" font-size=\"12\"");
+    let attrs = style.text_attrs_for_color(&base, color);
+    (attrs, color)
 }
 
 pub(super) fn is_response_message_arrow(arrow: &str) -> bool {
@@ -274,52 +284,57 @@ pub(super) fn render_virtual_endpoint_marker(
     x: i32,
     y: i32,
     kind: VirtualEndpointKind,
+    stroke_color: &str,
 ) {
     match kind {
         VirtualEndpointKind::Plain => {
             out.push_str(&format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#111\" stroke-width=\"1.5\"/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
                 x,
                 y - 6,
                 x,
-                y + 6
+                y + 6,
+                stroke_color
             ));
         }
         VirtualEndpointKind::Circle => {
             out.push_str(&format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"white\" stroke=\"#111\" stroke-width=\"1.5\"/>",
-                x, y
+                "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"white\" stroke=\"{}\" stroke-width=\"1.5\"/>",
+                x, y, stroke_color
             ));
         }
         VirtualEndpointKind::Cross => {
             out.push_str(&format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#111\" stroke-width=\"1.5\"/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
                 x - 4,
                 y - 4,
                 x + 4,
-                y + 4
+                y + 4,
+                stroke_color
             ));
             out.push_str(&format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#111\" stroke-width=\"1.5\"/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
                 x - 4,
                 y + 4,
                 x + 4,
-                y - 4
+                y - 4,
+                stroke_color
             ));
         }
         VirtualEndpointKind::Filled => {
             out.push_str(&format!(
-                "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"#111\" stroke=\"#111\" stroke-width=\"1.5\"/>",
-                x, y
+                "<circle cx=\"{}\" cy=\"{}\" r=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1.5\"/>",
+                x, y, stroke_color, stroke_color
             ));
         }
         VirtualEndpointKind::Short => {
             out.push_str(&format!(
-                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"#111\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>",
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>",
                 x - 6,
                 y,
                 x + 6,
-                y
+                y,
+                stroke_color
             ));
         }
     }

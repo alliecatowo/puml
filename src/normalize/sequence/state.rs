@@ -87,7 +87,12 @@ impl SequenceNormalizeState {
             StatementKind::Footer(v) => self.common.footer(v),
             StatementKind::Caption(v) => self.common.caption(v),
             StatementKind::Legend(v) => self.common.legend(v, LegendTextMode::ParsePackedPosition),
-            StatementKind::SkinParam { key, value } => self.handle_skinparam(stmt.span, key, value),
+            StatementKind::SkinParam { key, value } => self.handle_skinparam_with_source(
+                stmt.span,
+                key,
+                value,
+                crate::theme::StyleSource::SkinParam,
+            ),
             StatementKind::StyleParam {
                 selector,
                 property,
@@ -95,7 +100,12 @@ impl SequenceNormalizeState {
                 value,
             } => {
                 if let Some(key) = key {
-                    self.handle_skinparam(stmt.span, key, value);
+                    self.handle_skinparam_with_source(
+                        stmt.span,
+                        key,
+                        value,
+                        crate::theme::StyleSource::StyleBlock,
+                    );
                 } else {
                     self.warnings.push(common::unsupported_style_warning(
                         selector.as_deref(),
@@ -104,7 +114,10 @@ impl SequenceNormalizeState {
                     ));
                 }
             }
-            StatementKind::Theme(name) => self.handle_theme(stmt.span, name)?,
+            StatementKind::Theme(name) => {
+                self.handle_theme(stmt.span, name)?;
+                self.style.mark_theme_preset();
+            }
             StatementKind::Pragma(value) => self.handle_pragma(stmt.span, value),
             StatementKind::Footbox(v) => {
                 groups::mark_group_content(&mut self.group_stack);
@@ -215,6 +228,9 @@ impl SequenceNormalizeState {
         common::sort_diagnostics_by_message_and_span(&mut self.warnings);
         if let Some(mode) = self.monochrome_mode {
             apply_monochrome_to_sequence_style(&mut self.style, mode);
+            self.style
+                .sources
+                .mark_monochrome(crate::theme::StyleSource::SkinParam);
         }
 
         Ok(SequenceDocument {
@@ -245,9 +261,48 @@ impl SequenceNormalizeState {
         })
     }
 
+    fn handle_skinparam_with_source(
+        &mut self,
+        span: crate::source::Span,
+        key: String,
+        value: String,
+        source: crate::theme::StyleSource,
+    ) {
+        let classified = crate::theme::classify_sequence_skinparam(&key, &value);
+        self.handle_skinparam(span, key, value);
+        if let crate::theme::SequenceSkinParamSupport::SupportedWithValue(val) = classified {
+            record_sequence_style_source(&mut self.style.sources, &val, source);
+        }
+    }
+
     pub(super) fn push_event(&mut self, span: crate::source::Span, kind: SequenceEventKind) {
         groups::mark_group_content(&mut self.group_stack);
         self.events.push(SequenceEvent { span, kind });
+    }
+}
+
+fn record_sequence_style_source(
+    sources: &mut crate::theme::SequenceStyleSources,
+    value: &crate::theme::SequenceSkinParamValue,
+    source: crate::theme::StyleSource,
+) {
+    use crate::theme::SequenceSkinParamValue as V;
+    match value {
+        V::ArrowColor(_) => sources.arrow_color = source,
+        V::LifelineBorderColor(_) => sources.lifeline_border_color = source,
+        V::ParticipantBackgroundColor(_) => sources.participant_background_color = source,
+        V::ParticipantBorderColor(_) => sources.participant_border_color = source,
+        V::ParticipantFontColor(_) => sources.participant_font_color = source,
+        V::NoteBackgroundColor(_) => sources.note_background_color = source,
+        V::NoteBorderColor(_) => sources.note_border_color = source,
+        V::GroupBackgroundColor(_) => sources.group_background_color = source,
+        V::GroupBorderColor(_) => sources.group_border_color = source,
+        V::BackgroundColor(_) => sources.background_color = source,
+        V::MessageLineColor(_) => sources.message_line_color = source,
+        V::ReferenceBackgroundColor(_) => sources.reference_background_color = source,
+        V::ReferenceBorderColor(_) => sources.reference_border_color = source,
+        V::GroupHeaderFontColor(_) => sources.group_header_font_color = source,
+        _ => {}
     }
 }
 
