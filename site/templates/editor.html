@@ -4,61 +4,88 @@
 {% block description %}Write and preview puml diagrams in your browser.{% endblock %}
 
 {% block content %}
-<section class="section" style="border-top: none; padding-top: 28px; padding-bottom: 20px;">
+<main class="studio">
   <div class="container">
-    <h2 style="font-size:32px; margin-top:0;">Studio editor</h2>
-    <p class="sub">
-      Write <code>.puml</code> source on the left, see the rendered SVG on the right.
-      Everything runs locally in your browser &mdash; syntax highlighting via CodeMirror and rendering via the
-      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">puml WASM renderer</a>.
+    <h1>Studio editor</h1>
+    <p class="studio-intro">
+      Write diagram source and preview SVG as you type. The
+      <a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}">puml renderer</a>
+      runs in your browser.
     </p>
 
     <div class="editor-shell">
-      <section class="pane">
+      <section class="pane" id="source-pane" aria-labelledby="source-title" tabindex="-1">
         <header>
-          <span>source.puml</span>
-          <span class="spacer"></span>
-          <select id="example-picker" title="Load a baked example">
-            <option value="">Load example&hellip;</option>
-          </select>
-          <button id="reset-btn" title="Reset to the default example">Reset</button>
-          <button id="copy-btn" title="Copy the source to clipboard">Copy</button>
+          <div class="pane-heading">
+            <h2 id="source-title">source.puml</h2>
+            <a class="preview-jump" href="#preview-pane" aria-label="Jump to preview">Preview &darr;</a>
+          </div>
+          <div class="pane-controls">
+            <select id="example-picker" aria-label="Example">
+              <option value="">Load example&hellip;</option>
+            </select>
+            <button id="reset-btn" type="button" title="Reset to the loaded example">Reset</button>
+            <button id="copy-btn" type="button" title="Copy the source to clipboard">Copy</button>
+          </div>
         </header>
         <div class="editor-host" id="editor-host"></div>
         <div class="diagnostics-panel" id="diagnostics-panel" hidden></div>
         <div class="status-bar" id="editor-status">
-          <span class="dot-status"></span>
-          <span id="editor-status-text">Initializing editor&hellip;</span>
+          <span class="dot-status" aria-hidden="true"></span>
+          <span id="editor-status-text" role="status">Initializing editor&hellip;</span>
         </div>
       </section>
 
-      <section class="pane">
+      <section class="pane" id="preview-pane" aria-labelledby="preview-title" tabindex="-1">
         <header>
-          <span>preview.svg</span>
-          <span class="spacer"></span>
-          <select id="frontend-picker" title="Choose the renderer frontend">
-            <option value="auto">Auto</option>
-            <option value="plantuml">PlantUML</option>
-            <option value="picouml">PicoUML</option>
-            <option value="mermaid">Mermaid</option>
-          </select>
-          <button id="render-btn" title="Render the source on the right">Render &#9655;</button>
-          <button id="download-btn" title="Download the current SVG">Download SVG</button>
+          <div class="pane-heading">
+            <h2 id="preview-title">preview.svg</h2>
+            <select id="page-picker" aria-label="Preview page" aria-controls="preview-host" hidden></select>
+          </div>
+          <div class="pane-controls">
+            <select id="frontend-picker" aria-label="Diagram dialect">
+              <option value="auto">Auto dialect</option>
+              <option value="plantuml">PlantUML</option>
+              <option value="picouml">PicoUML</option>
+              <option value="mermaid">Mermaid</option>
+            </select>
+            <button id="render-btn" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">Render</button>
+            <button id="download-btn" type="button" disabled aria-keyshortcuts="Control+S Meta+S">Download SVG</button>
+          </div>
+          <a class="preview-jump source-jump" id="source-jump-link" href="#source-pane" aria-label="Jump to source">Source &uarr;</a>
         </header>
-        <div class="preview-host" id="preview-host">
-          <div class="preview-placeholder">
-            <span class="pill">starting up</span>
-            <p>Initializing in-browser renderer&hellip;</p>
+        <div class="preview-viewport-bar" id="preview-viewport-bar" role="toolbar" aria-label="Preview view controls" aria-controls="preview-host">
+          <div class="viewport-zoom-group">
+            <button id="zoom-out-btn" type="button" aria-label="Zoom out" title="Zoom out (-)" aria-keyshortcuts="-" disabled>&minus;</button>
+            <output id="zoom-readout" for="preview-host" aria-live="polite" aria-label="Zoom level">&mdash;</output>
+            <button id="zoom-in-btn" type="button" aria-label="Zoom in" title="Zoom in (+)" aria-keyshortcuts="+" disabled>+</button>
+          </div>
+          <div class="viewport-mode-group">
+            <button id="zoom-fit-btn" type="button" aria-pressed="false" title="Fit entire diagram in view (F)" aria-keyshortcuts="f" disabled>Fit</button>
+            <button id="zoom-actual-btn" type="button" aria-pressed="false" aria-label="Actual size (100%)" title="Actual size 100% (1)" aria-keyshortcuts="1" disabled>100%</button>
+            <button id="preview-reset-btn" type="button" title="Reset view to readable default (0)" aria-keyshortcuts="0 Home" disabled>Reset view</button>
+            <button id="preview-expand-btn" type="button" aria-pressed="false" aria-label="Expand preview" title="Expand preview to full viewport">Expand</button>
+          </div>
+        </div>
+        <p class="sr-only" id="preview-viewport-hint">
+          Use arrow keys to pan, Shift with arrow keys for larger steps, plus and minus to zoom, F to fit, 1 for actual size, 0 or Home to reset view, and Escape to exit full view.
+        </p>
+        <div class="preview-viewport" id="preview-viewport">
+          <div class="preview-host" id="preview-host" tabindex="0" role="region" aria-label="Diagram preview viewport" aria-describedby="preview-viewport-hint">
+            <div class="preview-placeholder">
+              <span class="pill">starting up</span>
+              <p>Initializing in-browser renderer&hellip;</p>
+            </div>
           </div>
         </div>
         <div class="status-bar" id="preview-status">
-          <span class="dot-status"></span>
-          <span id="preview-status-text">Renderer: starting&hellip;</span>
+          <span class="dot-status" aria-hidden="true"></span>
+          <span id="preview-status-text" role="status">Renderer: starting&hellip;</span>
         </div>
       </section>
     </div>
   </div>
-</section>
+</main>
 {% endblock %}
 
 {% block scripts %}

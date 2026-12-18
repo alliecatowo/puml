@@ -5,6 +5,7 @@ mod box_grid_frames;
 mod box_grid_labels;
 mod box_grid_ports;
 mod c4_nodes;
+mod class_label_placement;
 mod class_layout;
 mod class_members;
 mod class_metadata;

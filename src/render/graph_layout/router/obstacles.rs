@@ -148,6 +148,102 @@ pub(super) fn detour_x_for_vertical_route(check: VerticalRouteCheck<'_>, clearan
     }
 }
 
+/// Compute a vertical detour x-coordinate that clears both node/group
+/// obstacles AND any already-allocated vertical detour lanes `(ox, y1, y2)`
+/// overlapping `[check.y1, check.y2]`.
+pub(super) fn detour_x_for_vertical_route_avoiding_lanes(
+    check: VerticalRouteCheck<'_>,
+    clearance: f64,
+    occupied_lanes: &[(f64, f64, f64)],
+    lane_step: f64,
+) -> f64 {
+    let tgt_pos = check.positions.get(check.target_id).copied();
+    let obstacle_rects: Vec<Rect> = {
+        let mut v: Vec<Rect> = Vec::new();
+        for node in check.nodes {
+            if node.id == check.source_id || node.id == check.target_id {
+                continue;
+            }
+            if let Some(rect) = node_rect(node, check.positions) {
+                if ranges_overlap(check.y1, check.y2, rect.min_y(), rect.max_y()) {
+                    v.push(rect);
+                }
+            }
+        }
+        for &(gx, gy, gw, gh) in check.group_bounds.values() {
+            let frame = Rect::new(gx, gy, gw, gh);
+            let encloses_tgt =
+                tgt_pos.is_some_and(|(tx, ty)| frame.contains_point(Point::new(tx, ty)));
+            if encloses_tgt {
+                continue;
+            }
+            if ranges_overlap(check.y1, check.y2, frame.min_y(), frame.max_y()) {
+                v.push(frame);
+            }
+        }
+        v
+    };
+
+    let step = lane_step.max(10.0);
+    let hits_occupied = |x: f64| -> bool {
+        occupied_lanes.iter().any(|&(ox, oy1, oy2)| {
+            (x - ox).abs() < step - 0.5 && ranges_overlap(check.y1, check.y2, oy1, oy2)
+        })
+    };
+
+    let push_right_clear = |start_x: f64| -> f64 {
+        let mut cur = start_x;
+        for _ in 0..(obstacle_rects.len() + occupied_lanes.len() + 8) {
+            let next_obs = obstacle_rects
+                .iter()
+                .filter(|r| cur > r.min_x() && cur < r.max_x())
+                .map(|r| r.max_x() + clearance)
+                .fold(cur, f64::max);
+            if next_obs > cur + f64::EPSILON {
+                cur = next_obs;
+                continue;
+            }
+            if hits_occupied(cur) {
+                cur += step;
+                continue;
+            }
+            break;
+        }
+        cur
+    };
+
+    let push_left_clear = |start_x: f64| -> f64 {
+        let mut cur = start_x;
+        for _ in 0..(obstacle_rects.len() + occupied_lanes.len() + 8) {
+            let next_obs = obstacle_rects
+                .iter()
+                .filter(|r| cur > r.min_x() && cur < r.max_x())
+                .map(|r| r.min_x() - clearance)
+                .fold(cur, f64::min);
+            if next_obs < cur - f64::EPSILON {
+                cur = next_obs;
+                continue;
+            }
+            if hits_occupied(cur) {
+                cur -= step;
+                continue;
+            }
+            break;
+        }
+        cur
+    };
+
+    let right_x = push_right_clear(check.x + clearance);
+    let left_x = push_left_clear(check.x - clearance);
+    let right_dist = (right_x - check.x).abs();
+    let left_dist = (left_x - check.x).abs();
+    if left_x >= 12.0 && left_dist < right_dist {
+        left_x
+    } else {
+        right_x
+    }
+}
+
 fn node_rect(node: &NodeSize, positions: &BTreeMap<String, (f64, f64)>) -> Option<Rect> {
     let &(x, y) = positions.get(&node.id)?;
     Some(Rect::new(x, y, node.width, node.height))

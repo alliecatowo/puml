@@ -50,6 +50,6 @@ echo "[harness] running MCP smoke checks"
 bash ./agent-pack/tests/mcp_smoke.sh
 
 echo "[harness] running render check ${PARITY_FLAGS[*]:-(full)}"
-python3 ./scripts/render_check.py --fail-on-doc-drift "${PARITY_FLAGS[@]}"
+python3 ./scripts/render_check.py --fail-on-doc-drift ${PARITY_FLAGS[@]+"${PARITY_FLAGS[@]}"}
 
 echo "[harness] complete"

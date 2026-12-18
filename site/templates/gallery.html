@@ -3,22 +3,98 @@
 {% block title %}Gallery &middot; {{ config.title }}{% endblock %}
 {% block description %}Browse every diagram in the puml docs corpus.{% endblock %}
 
+{% block head_extra %}
+<link rel="stylesheet" href="{{ get_url(path='gallery.css', trailing_slash=false) }}" />
+{% endblock %}
+
 {% block content %}
-<section class="section" style="border-top: none;">
+<main class="section gallery-page" id="gallery-main">
   <div class="container">
-    <h2 style="font-size:36px; margin-top:0;">Gallery</h2>
-    <p class="sub">Every example in this gallery is rendered by <code>puml</code> from the <code>docs/examples/</code> corpus and committed to the repo. New examples appear here automatically on the next deploy.</p>
+    <header class="gallery-header">
+      <div class="gallery-heading-row">
+        <h1 id="gallery-heading">Gallery</h1>
+        <span class="gallery-corpus-meta" id="gallery-corpus-meta" aria-hidden="true"></span>
+      </div>
+      <p class="gallery-sub">Every example is rendered by <code>puml</code> from <code>docs/examples/</code>. Select any diagram to inspect and edit it in Studio.</p>
+    </header>
 
-    <div class="gallery-toolbar">
-      <input id="gallery-search" type="search" placeholder="Search by name, family, or snippet (e.g. 'sequence loop')" autocomplete="off" />
+    <section
+      id="gallery-spotlight"
+      class="gallery-spotlight"
+      tabindex="-1"
+      aria-labelledby="spotlight-heading"
+      hidden
+    ></section>
+
+    <div
+      id="gallery-notice"
+      class="gallery-notice"
+      role="status"
+      aria-live="polite"
+      hidden
+    ></div>
+
+    <form class="gallery-controls" id="gallery-controls" role="search" aria-label="Filter gallery diagrams">
+      <div class="gallery-toolbar">
+        <div class="gallery-search-wrap">
+          <label class="sr-only" for="gallery-search">Search diagrams by name, family, or syntax</label>
+          <svg class="gallery-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="m20 20-3.5-3.5"></path>
+          </svg>
+          <input
+            id="gallery-search"
+            name="q"
+            type="search"
+            placeholder="Search diagrams or families…"
+            autocomplete="off"
+            spellcheck="false"
+            enterkeyhint="search"
+          />
+          <button
+            type="button"
+            id="gallery-clear-search"
+            class="gallery-clear-btn"
+            aria-label="Clear search"
+            hidden
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div class="gallery-select-wrap">
+          <label class="sr-only" for="gallery-family-select">Filter by diagram family</label>
+          <select id="gallery-family-select" name="family" aria-label="Filter by diagram family">
+            <option value="all">All families</option>
+          </select>
+        </div>
+
+        <button type="button" id="gallery-reset" class="gallery-reset-btn" hidden>Reset filters</button>
+      </div>
+
+      <div class="gallery-rail-row">
+        <div class="gallery-rail" id="gallery-chips" role="group" aria-label="Popular diagram families"></div>
+        <button
+          type="button"
+          id="gallery-families-toggle"
+          class="gallery-drawer-toggle"
+          aria-expanded="false"
+          aria-controls="gallery-all-families"
+        >All families</button>
+      </div>
+
+      <div id="gallery-all-families" class="gallery-all-families" hidden></div>
+    </form>
+
+    <div class="gallery-status-row">
+      <p id="gallery-count" class="gallery-count" role="status" aria-live="polite" aria-atomic="true">Loading examples&hellip;</p>
     </div>
-
-    <div class="chips" id="gallery-chips"></div>
-    <div style="margin: 12px 0 18px; color: var(--text-mute); font-size: 13px;" id="gallery-count">&nbsp;</div>
 
     <div class="gallery-grid" id="gallery-grid"></div>
   </div>
-</section>
+</main>
 {% endblock %}
 
 {% block scripts %}
