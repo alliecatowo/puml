@@ -207,13 +207,15 @@ jobs:
       BINARY_LIMIT_BYTES: "16000000"
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the timing gate builds an exact pinned reference
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: pr-gate-ubuntu-stable
           cache-on-failure: true
       - name: Build release binary
-        run: cargo build --release -p puml --locked --bin puml
+        run: ./scripts/bench.sh --build-only
       - name: Binary size + perf gate
         shell: bash
         run: |
@@ -225,7 +227,15 @@ jobs:
           if (( BYTES > BINARY_LIMIT_BYTES )); then
             echo "ERROR: Binary size ${BYTES}B exceeds limit ${BINARY_LIMIT_BYTES}B" >&2; exit 1
           fi
-          ./scripts/bench.sh --skip-build --enforce-gates
+          ./scripts/bench.sh --skip-build --enforce-gates --output-dir "$RUNNER_TEMP/benchmarks"
+      - name: Upload paired CLI measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-benchmarks-${{ github.sha }}
+          retention-days: 14
+          path: ${{ runner.temp }}/benchmarks/latest*
+          if-no-files-found: warn
 
   wasm:
     name: wasm

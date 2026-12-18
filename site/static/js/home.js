@@ -2,18 +2,7 @@
 
 import { loadManifest, siteBaseUrl, assetUrl } from './manifest.js';
 import { highlightPumlToHtml, PUML_HIGHLIGHT_LANGS } from './puml-tokens.js';
-
-const FEATURED = [
-  'sequence/01_basic',
-  'class/01_basic',
-  'state/01_basic',
-  'activity_new/01_basic',
-  'usecase/01_basic',
-  'component/01_basic',
-  'mindmap/01_basic',
-  'gantt/01_basic',
-  'chart/01_basic',
-];
+import { FEATURED_IDS, enrichManifest, displayTitleForContext } from './gallery-data.js';
 
 // Apply syntax highlighting to every <code class="language-*"> inside the hero
 // preview block.  This mirrors the `applySyntaxHighlighting` guard used in
@@ -42,18 +31,19 @@ async function init() {
     return;
   }
 
+  const enriched = enrichManifest(manifest);
+
   // Stat strip.
   for (const el of document.querySelectorAll('[data-stat]')) {
     const key = el.dataset.stat;
-    if (key === 'examples') el.textContent = manifest.totals.examples.toLocaleString();
-    if (key === 'families') el.textContent = manifest.totals.families.toLocaleString();
+    if (key === 'examples') el.textContent = enriched.totals.examples.toLocaleString();
+    if (key === 'families') el.textContent = enriched.totals.families.toLocaleString();
   }
 
   // Hero preview — inline the sequence/01_basic SVG.
   const heroRender = document.querySelector('[data-hero-render]');
   if (heroRender) {
-    const hero = manifest.examples.find((e) => e.family === 'sequence' && e.name === '01_basic')
-              || manifest.examples[0];
+    const hero = enriched.examplesById.get('sequence/01_basic') || enriched.examples[0];
     if (hero) {
       try {
         const svgRes = await fetch(assetUrl(base, hero.svgPath));
@@ -70,20 +60,30 @@ async function init() {
   const grid = document.querySelector('[data-featured-gallery]');
   if (grid) {
     grid.innerHTML = '';
-    const lookup = new Map(manifest.examples.map((e) => [`${e.family}/${e.name}`, e]));
-    const picks = FEATURED.map((k) => lookup.get(k)).filter(Boolean);
+    const picks = [];
+    for (const id of FEATURED_IDS) {
+      const item = enriched.examplesById.get(id);
+      if (item) {
+        picks.push(item);
+      } else {
+        console.warn(`home: featured diagram not found in manifest: ${id}`);
+      }
+    }
     if (!picks.length) {
       grid.innerHTML = '<div class="empty">No examples available.</div>';
       return;
     }
     for (const item of picks) {
+      const title = displayTitleForContext(item, { forceQualify: true });
       const card = document.createElement('a');
       card.className = 'card';
-      card.href = base.replace(/\/$/, '') + `/gallery/?open=${encodeURIComponent(item.family + '/' + item.name)}`;
+      card.dataset.cardId = item.id;
+      card.href = base.replace(/\/$/, '') + `/gallery/?open=${encodeURIComponent(item.id)}`;
+      card.setAttribute('aria-label', `View ${title} in gallery`);
       card.innerHTML = `
-        <div class="thumb"><img loading="lazy" alt="${escapeHtml(item.title)} preview" src="${assetUrl(base, item.svgPath)}" /></div>
+        <div class="thumb"><img loading="lazy" alt="" src="${assetUrl(base, item.svgPath)}" /></div>
         <div class="meta">
-          <span class="title">${escapeHtml(item.title)}</span>
+          <span class="title">${escapeHtml(title)}</span>
           <span class="sub"><span class="tag">${escapeHtml(item.familyLabel)}</span></span>
           ${item.preview ? `<span class="preview">${escapeHtml(item.preview)}</span>` : ''}
         </div>`;

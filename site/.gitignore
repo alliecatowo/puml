@@ -4,3 +4,4 @@ static/examples-index.json
 static/stdlib/
 static/syntax-dark.css
 static/syntax-light.css
+node_modules/
