@@ -7,13 +7,14 @@
 import { EditorView, basicSetup } from 'codemirror';
 import { EditorState, Compartment } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 
 import { pumlLanguage } from './puml-lang.js';
 import { loadManifest, siteBaseUrl, assetUrl } from './manifest.js';
 import { WasmRenderer, diagnosticLabel } from './wasm-renderer.js';
+import { PreviewViewportController } from './preview-viewport.js';
 
 // ---------------------------------------------------------------------------
 // !include pre-processor
@@ -168,6 +169,11 @@ Bob --> Alice: World
 const STORAGE_KEY = 'puml-editor.source';
 const FRONTEND_STORAGE_KEY = 'puml-editor.frontend';
 
+// Browsers may deny storage even on read. Editing still works in memory.
+function readSetting(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
 // Map CodeMirror highlight tags (from the StreamLanguage token names) to our
 // custom CSS classes. Each class is defined in sass/style.scss.
 const highlightStyle = HighlightStyle.define([
@@ -188,15 +194,49 @@ let view;
 let engine;
 let manifest;
 let base;
+let previewViewport;
 const langCompartment = new Compartment();
 
 // Track the source of the currently-selected example so that Reset can restore
 // it rather than always falling back to DEFAULT_SOURCE.
 let currentExampleSource = null;
+let currentExampleId = '';
+let exampleRevision = 0;
+let examplePending = false;
+let previewDownloadReady = false;
+
+function updateDownloadAvailability() {
+  document.getElementById('download-btn').disabled = examplePending || !previewDownloadReady;
+}
+
+function cancelPendingExample() {
+  if (!examplePending) return;
+  exampleRevision++;
+  examplePending = false;
+  document.getElementById('example-picker').value = currentExampleId;
+  updateDownloadAvailability();
+  setStatus('editor', 'Ready. Ctrl/⌘+Enter to render.', 'ok');
+}
 
 async function init() {
   base = siteBaseUrl();
   engine = new WasmRenderer(base);
+  const previewPane = document.getElementById('preview-pane');
+  const previewHost = document.getElementById('preview-host');
+  if (previewPane && previewHost) {
+    previewViewport = new PreviewViewportController({
+      pane: previewPane,
+      viewport: document.getElementById('preview-viewport'),
+      host: previewHost,
+      zoomInBtn: document.getElementById('zoom-in-btn'),
+      zoomOutBtn: document.getElementById('zoom-out-btn'),
+      fitBtn: document.getElementById('zoom-fit-btn'),
+      actualBtn: document.getElementById('zoom-actual-btn'),
+      resetBtn: document.getElementById('preview-reset-btn'),
+      expandBtn: document.getElementById('preview-expand-btn'),
+      readout: document.getElementById('zoom-readout'),
+    });
+  }
   setStatus('preview', 'Renderer: loading WASM…', 'warn');
 
   // Load the example picker manifest in parallel with the WASM init.
@@ -229,7 +269,11 @@ async function init() {
     }
     picker.addEventListener('change', async (e) => {
       const id = e.target.value;
-      if (!id) return;
+      if (!id) {
+        cancelPendingExample();
+        picker.value = currentExampleId;
+        return;
+      }
       // Do NOT reset e.target.value to '' after selection; the native <select>
       // already shows the chosen option's text, which is the desired UX.
       // Resetting it caused the label to snap back to "Load example…"
@@ -249,17 +293,43 @@ async function init() {
     const text = view.state.doc.toString();
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('editor', `Copied ${text.length} chars to clipboard.`, 'ok', true);
+      if (!examplePending) setStatus('editor', `Copied ${text.length} chars to clipboard.`, 'ok', true);
     } catch {
-      setStatus('editor', 'Clipboard unavailable.', 'warn', true);
+      if (!examplePending) setStatus('editor', 'Clipboard unavailable.', 'warn', true);
     }
   });
 
   document.getElementById('render-btn').addEventListener('click', render);
+  document.getElementById('page-picker').addEventListener('change', () => {
+    const picker = document.getElementById('page-picker');
+    const nextIndex = Math.max(0, picker.selectedIndex);
+    const changed = nextIndex !== currentPageIndex;
+    currentPageIndex = nextIndex;
+    showCurrentPage({ reframe: changed });
+  });
   document.getElementById('download-btn').addEventListener('click', downloadSvg);
+  const sourceJump = document.getElementById('source-jump-link');
+  if (sourceJump) {
+    sourceJump.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (previewViewport?.isExpanded()) {
+        previewViewport.setExpanded(false, { restoreFocus: false });
+      }
+      const sourcePane = document.getElementById('source-pane');
+      const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      sourcePane?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+      if (view?.contentDOM) {
+        view.contentDOM.focus({ preventScroll: true });
+      } else if (view) {
+        view.focus();
+      } else {
+        sourcePane?.focus({ preventScroll: true });
+      }
+    });
+  }
   const frontendPicker = document.getElementById('frontend-picker');
   if (frontendPicker) {
-    const savedFrontend = localStorage.getItem(FRONTEND_STORAGE_KEY);
+    const savedFrontend = readSetting(FRONTEND_STORAGE_KEY);
     const queryFrontend = new URLSearchParams(window.location.search).get('frontend')
       || new URLSearchParams(window.location.search).get('dialect');
     frontendPicker.value = queryFrontend || savedFrontend || 'auto';
@@ -270,7 +340,7 @@ async function init() {
   }
 
   // Build the editor.
-  const initial = localStorage.getItem(STORAGE_KEY) || DEFAULT_SOURCE;
+  const initial = readSetting(STORAGE_KEY) || DEFAULT_SOURCE;
   view = new EditorView({
     parent: document.getElementById('editor-host'),
     state: EditorState.create({
@@ -278,7 +348,7 @@ async function init() {
       extensions: [
         basicSetup,
         history(),
-        keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, {
+        keymap.of([...defaultKeymap, ...historyKeymap, {
           key: 'Mod-Enter', run: () => { render(); return true; },
         }, {
           key: 'Mod-s', preventDefault: true, run: () => { downloadSvg(); return true; },
@@ -286,61 +356,50 @@ async function init() {
         langCompartment.of(pumlLanguage),
         syntaxHighlighting(highlightStyle),
         EditorView.theme({}, { dark: true }),
+        EditorView.contentAttributes.of({ 'aria-label': 'Diagram source' }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
+            // An edit or reset must win over a still-loading example.
             const text = u.state.doc.toString();
             try { localStorage.setItem(STORAGE_KEY, text); } catch {}
             scheduleAutoRender();
+            cancelPendingExample();
           }
         }),
       ],
     }),
   });
 
-  setStatus('editor', 'Ready. Type, or load an example. Cmd/Ctrl+Enter to render.', 'ok');
-
-  // Warm the renderer in the background while the user reads the page; the
-  // first render will then be near-instant.
-  engine.init().then(() => {
-    setStatus('preview', engine.describe(), 'ok');
-  }).catch((e) => {
-    setStatus('preview', `Renderer failed to initialize: ${e.message}`, 'bad');
-  });
+  setStatus('editor', 'Ready. Ctrl/⌘+Enter to render.', 'ok');
 
   // Open via ?open=family/name; otherwise render the current source.
   const params = new URLSearchParams(window.location.search);
   const open = params.get('open');
   if (open) {
+    picker.value = open;
     await openExampleById(open);
-  } else {
-    render();
   }
+  if (currentExampleSource === null) render();
 }
 
-// Debounced auto-render: wait 400 ms after the last keystroke before
-// calling render().  If a render is already in flight (renderInFlight is
-// true) we don't cancel the timer — we just let the in-flight render
-// finish, and the timer queued here will fire afterwards.
-let renderTimer = null;
-let renderInFlight = false;
+// Invalidate on edit, before the debounce expires. A previous include can
+// finish at any time, including after a manual render or a dialect change.
+let renderTimer;
+let previewRevision = 0;
+
+function invalidatePreview() {
+  clearTimeout(renderTimer);
+  previewDownloadReady = false;
+  updateDownloadAvailability();
+  document.getElementById('page-picker').disabled = true;
+  document.getElementById('preview-host').setAttribute('aria-busy', 'true');
+  return ++previewRevision;
+}
 
 function scheduleAutoRender() {
-  if (renderTimer) clearTimeout(renderTimer);
-  renderTimer = setTimeout(async () => {
-    renderTimer = null;
-    // If another render is already in progress, re-queue and let it finish
-    // first so we always render the latest source without cancelling work.
-    if (renderInFlight) {
-      scheduleAutoRender();
-      return;
-    }
-    renderInFlight = true;
-    try {
-      await render();
-    } finally {
-      renderInFlight = false;
-    }
-  }, 400);
+  invalidatePreview();
+  setStatus('preview', 'Updating preview…', 'warn');
+  renderTimer = setTimeout(render, 400);
 }
 
 function setSource(text) {
@@ -351,29 +410,49 @@ function setSource(text) {
 
 async function openExampleById(id) {
   if (!manifest || !manifest.examples) return;
+  const revision = ++exampleRevision;
+  const picker = document.getElementById('example-picker');
   const [family, name] = id.split('/');
   const ex = manifest.examples.find((e) => e.family === family && e.name === name);
   if (!ex) {
+    examplePending = false;
+    updateDownloadAvailability();
+    picker.value = currentExampleId;
     setStatus('editor', `Unknown example: ${id}`, 'bad', true);
     return;
   }
+  examplePending = true;
+  updateDownloadAvailability();
+  setStatus('editor', `Loading ${ex.familyLabel} / ${ex.title}…`, 'warn');
   try {
     const res = await fetch(assetUrl(base, ex.pumlPath));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
+    if (revision !== exampleRevision) return;
+    examplePending = false;
+    currentExampleId = id;
+    currentPageIndex = 0;
+    document.getElementById('page-picker').selectedIndex = 0;
+    previewViewport?.requestReframe();
     // Record source so Reset can restore the example (bug 2).
     currentExampleSource = text;
     setSource(text);
     setStatus('editor', `Loaded ${ex.familyLabel} / ${ex.title}.`, 'ok');
     render();
   } catch (e) {
+    if (revision !== exampleRevision) return;
+    examplePending = false;
+    updateDownloadAvailability();
+    picker.value = currentExampleId;
     setStatus('editor', `Failed to load ${id}: ${e.message}`, 'bad', true);
   }
 }
 
 async function render() {
   if (!view || !engine) return;
+  const revision = invalidatePreview();
   const rawSource = view.state.doc.toString();
+  const frontend = document.getElementById('frontend-picker')?.value || 'auto';
   const previewHost = document.getElementById('preview-host');
 
   // --- JS-side !include pre-processor ---
@@ -398,27 +477,37 @@ async function render() {
 
   let result;
   try {
-    const frontend = document.getElementById('frontend-picker')?.value || 'auto';
+    if (revision !== previewRevision) return;
     result = await engine.render(source, { frontend });
   } catch (e) {
     result = { ok: false, diagnostics: [{ severity: 'error', message: e.message || String(e) }] };
   }
 
+  if (revision !== previewRevision) return;
+  previewHost.setAttribute('aria-busy', 'false');
+
   // Build diagnostics for any include resolution errors (shown alongside WASM diags).
   const includeDiags = includeErrors.map((msg) => ({ severity: 'warn', message: msg }));
 
   if (result.ok) {
-    previewHost.innerHTML = result.svgs.join('\n');
+    setPreviewPages(result.svgs);
     const pages = result.svgs.length;
     let statusMsg = pages > 1 ? `Rendered ${pages} pages.` : 'Rendered.';
     if (includeCount > 0) {
       statusMsg += ` ${includeCount} include(s) resolved.`;
     }
-    setStatus('preview', statusMsg, 'ok');
+    if (includeErrors.length) {
+      setStatus('preview', 'Incomplete preview. Check include diagnostics.', 'warn');
+    } else {
+      previewDownloadReady = Boolean(previewPages.length && previewHost.querySelector('#preview-stage > svg'));
+      updateDownloadAvailability();
+      setStatus('preview', statusMsg, 'ok');
+    }
     showDiagnosticsPanel(includeDiags);
     // Show the include-count pill when at least one include resolved.
     showIncludePill(includeCount, includeErrors);
   } else {
+    setPreviewPages([]);
     const diag = result.diagnostics?.[0];
     // If the WASM still sees an E_INCLUDE_NOT_SUPPORTED_WASM it means the JS
     // pre-processor couldn't resolve the include (e.g. non-URL relative path
@@ -430,20 +519,28 @@ async function render() {
         { severity: 'warn', message: 'Some !include paths could not be resolved by the browser pre-processor. Try an absolute URL (https://…) or paste the content inline.' },
       ];
       const partialSvgs = result.svgs?.length ? result.svgs : [];
-      previewHost.innerHTML = partialSvgs.length ? partialSvgs.join('\n') : `
-        <div class="preview-placeholder">
-          <span class="pill">partial render</span>
-          <p>Some includes could not be fetched. See the diagnostics panel for details.</p>
-        </div>`;
+      if (partialSvgs.length) {
+        if (previewViewport) {
+          previewViewport.mountSvg(partialSvgs[0], { reframe: false });
+        } else {
+          previewHost.innerHTML = partialSvgs.join('\n');
+        }
+      } else {
+        showPreviewPlaceholder(`
+          <div class="preview-placeholder">
+            <span class="pill">partial render</span>
+            <p>Some includes could not be fetched. See the diagnostics panel for details.</p>
+          </div>`);
+      }
       setStatus('preview', 'Some includes unresolved — see diagnostics.', 'warn');
       showDiagnosticsPanel(allDiags);
       showIncludePill(includeCount, includeErrors);
     } else {
-      previewHost.innerHTML = `
+      showPreviewPlaceholder(`
         <div class="preview-placeholder">
           <span class="pill">render error</span>
           <p>${escapeHtml(diagnosticLabel(diag))}</p>
-        </div>`;
+        </div>`);
       setStatus('preview', diag?.line ? `Render error at line ${diag.line}.` : 'Render error.', 'bad');
       showDiagnosticsPanel([...includeDiags, ...(result.diagnostics || [])]);
       showIncludePill(includeCount, includeErrors);
@@ -451,18 +548,63 @@ async function render() {
   }
 }
 
+// Keep a single SVG in the DOM. Pages can reuse IDs for markers and filters.
+let previewPages = [];
+let currentPageIndex = 0;
+
+function showPreviewPlaceholder(html) {
+  if (previewViewport) {
+    previewViewport.showPlaceholder(html);
+  } else {
+    const host = document.getElementById('preview-host');
+    if (host) host.innerHTML = html;
+  }
+}
+
+function setPreviewPages(pages) {
+  const picker = document.getElementById('page-picker');
+  previewPages = pages;
+  picker.hidden = pages.length < 2;
+  picker.disabled = picker.hidden;
+  picker.replaceChildren(...pages.map((_, index) =>
+    new Option(`Page ${index + 1} of ${pages.length}`, String(index + 1))));
+  if (pages.length) {
+    const nextIndex = Math.max(0, Math.min(currentPageIndex, pages.length - 1));
+    const pageChanged = nextIndex !== currentPageIndex;
+    currentPageIndex = nextIndex;
+    picker.selectedIndex = nextIndex;
+    showCurrentPage({ reframe: pageChanged });
+  }
+}
+
+function showCurrentPage({ reframe = false } = {}) {
+  const index = Math.max(0, document.getElementById('page-picker').selectedIndex);
+  const svgMarkup = previewPages[index];
+  if (!svgMarkup) return;
+  if (previewViewport) {
+    previewViewport.mountSvg(svgMarkup, reframe ? { reframe: true } : undefined);
+  } else {
+    const host = document.getElementById('preview-host');
+    host.innerHTML = svgMarkup;
+    host.scrollTo(0, 0);
+  }
+}
+
 function downloadSvg() {
-  const host = document.getElementById('preview-host');
-  const svg = host.querySelector('svg');
-  if (!svg) {
+  // The editor's keyboard shortcut also reaches this handler.
+  if (document.getElementById('download-btn').disabled) return;
+  const index = Math.max(0, document.getElementById('page-picker').selectedIndex);
+  const svgMarkup = previewPages[index];
+  if (!svgMarkup) {
     setStatus('preview', 'Nothing to download yet.', 'warn', true);
     return;
   }
-  const blob = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' });
+  const blob = new Blob([svgMarkup], { type: 'image/svg+xml' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'diagram.svg';
+  const page = document.getElementById('page-picker').value;
+  a.download = previewPages.length > 1 ? `diagram-${page}.svg` : 'diagram.svg';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -528,18 +670,21 @@ function jumpToPosition(line, col) {
   view.focus();
 }
 
+const statusTimers = new Map();
+
 function setStatus(which, message, kind = 'ok', revertAfter = false) {
   const bar = document.getElementById(`${which}-status`);
   const txt = document.getElementById(`${which}-status-text`);
   if (!bar || !txt) return;
+  clearTimeout(statusTimers.get(which));
   bar.classList.remove('ok', 'warn', 'bad');
   if (kind) bar.classList.add(kind);
   txt.textContent = message;
   if (revertAfter) {
-    setTimeout(() => {
+    statusTimers.set(which, setTimeout(() => {
       if (which === 'preview') txt.textContent = engine ? engine.describe() : '';
-      if (which === 'editor') txt.textContent = 'Ready. Type, or load an example. Cmd/Ctrl+Enter to render.';
-    }, 2500);
+      if (which === 'editor') txt.textContent = 'Ready. Ctrl/⌘+Enter to render.';
+    }, 2500));
   }
 }
 
@@ -601,13 +746,10 @@ init().catch((err) => {
   setStatus('editor', `Editor failed to start: ${err.message || err}`, 'bad');
   // Also surface in the preview pane so users see something went wrong even
   // if they don't notice the status bar.
-  const host = document.getElementById('preview-host');
-  if (host) {
-    host.innerHTML = `
-      <div class="preview-placeholder">
-        <span class="pill">startup error</span>
-        <p>${escapeHtml(err.message || String(err))}</p>
-      </div>`;
-  }
+  showPreviewPlaceholder(`
+    <div class="preview-placeholder">
+      <span class="pill">startup error</span>
+      <p>${escapeHtml(err.message || String(err))}</p>
+    </div>`);
   console.error(err);
 });

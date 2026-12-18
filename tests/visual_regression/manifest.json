@@ -628,12 +628,14 @@
         "Node<T>",
         "Map<K, V>",
         "HashMap<K, V>",
-        "Optional<T>"
+        "Optional<T>",
+        "contains",
+        "returns (nullable)"
       ],
-      "min_text_elements": 7,
+      "min_text_elements": 9,
       "png_baseline_required": false,
       "png_baseline_issue": 594,
-      "png_baseline_deferred_reason": "Current output is extremely wide; compactness metrics must gate it before blessing."
+      "png_baseline_deferred_reason": "Compact multi-row layout (1058x700, AR 1.51) is gated by class_layout_1548 geometric invariants; PNG baseline blessing tracked in #594."
     },
     {
       "path": "docs/examples/class/32_association_class_deep_packages.puml",

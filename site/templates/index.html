@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
+<main>
 <section class="hero">
   <div class="container inner">
     <div class="hero-copy">
@@ -43,12 +44,12 @@ Bob --> Alice: Hi there
 <section class="section">
   <div class="container">
     <h2>Why puml?</h2>
-    <p class="sub">A compiler-grade diagram tool. Source-of-truth `.puml`, deterministic SVG, multi-language frontend, batteries included.</p>
+    <p class="sub">Keep diagrams in <code>.puml</code> files alongside your code. Review changes as text and render them as SVG.</p>
     <div class="feature-grid">
       <div class="feature">
         <div class="icon">&#9889;</div>
         <h3>Deterministic SVG</h3>
-        <p>Byte-stable output across runs and platforms. The same `.puml` always produces the same SVG &mdash; perfect for snapshot tests and version control.</p>
+        <p>The same <code>.puml</code> source produces the same SVG across runs and platforms, so you can compare snapshots in version control.</p>
       </div>
       <div class="feature">
         <div class="icon">&#9881;</div>
@@ -121,7 +122,7 @@ Bob --> Alice: Hi there
       </div>
       <div class="feature">
         <h3>On the CLI</h3>
-        <pre><code class="language-bash">cargo install --git {{ config.extra.github_repo }}
+        <pre tabindex="0" aria-label="CLI installation commands"><code class="language-bash">cargo install --git {{ config.extra.github_repo }}
 puml my-diagram.puml</code></pre>
       </div>
       <div class="feature">
@@ -131,6 +132,7 @@ puml my-diagram.puml</code></pre>
     </div>
   </div>
 </section>
+</main>
 {% endblock %}
 
 {% block scripts %}

@@ -49,26 +49,33 @@ pub fn diagnostics(source: &str) -> DiagnosticsReport {
 }
 
 pub fn diagnostics_with_options(source: &str, options: &ParsePipelineOptions) -> DiagnosticsReport {
-    let diagnostics = match parse_with_pipeline_result_options(source, options) {
-        Ok(result) => {
-            let frontend_diagnostics = result.diagnostics;
-            match normalize_family(result.document) {
-                Ok(model) => frontend_diagnostics
-                    .iter()
-                    .chain(normalized_warnings(&model).iter())
-                    .map(|diagnostic| language_diagnostic(source, diagnostic))
-                    .collect(),
-                Err(diagnostic) => frontend_diagnostics
-                    .iter()
-                    .chain(std::iter::once(&diagnostic))
-                    .map(|diagnostic| language_diagnostic(source, diagnostic))
-                    .collect(),
-            }
-        }
-        Err(diagnostic) => vec![language_diagnostic(source, &diagnostic)],
-    };
+    normalize_with_diagnostics(source, parse_with_pipeline_result_options(source, options)).0
+}
 
-    DiagnosticsReport { diagnostics }
+/// Consume the parsed document once. A compile request also needs the model
+/// behind this report, especially when preprocessing reads external includes.
+pub(crate) fn normalize_with_diagnostics(
+    source: &str,
+    parsed: Result<crate::ParsePipelineResult, Diagnostic>,
+) -> (DiagnosticsReport, Option<crate::NormalizedDocument>) {
+    let (mut diagnostics, model) = match parsed {
+        Ok(parsed) => (parsed.diagnostics, normalize_family(parsed.document)),
+        Err(error) => (Vec::new(), Err(error)),
+    };
+    let model = match model {
+        Ok(model) => Some(model),
+        Err(error) => {
+            diagnostics.push(error);
+            None
+        }
+    };
+    let warnings = model.as_ref().map(normalized_warnings).unwrap_or_default();
+    let diagnostics = diagnostics
+        .iter()
+        .chain(warnings)
+        .map(|diagnostic| language_diagnostic(source, diagnostic))
+        .collect();
+    (DiagnosticsReport { diagnostics }, model)
 }
 
 pub fn explain_diagnostic(code: Option<&str>, message: Option<&str>) -> DiagnosticExplanation {

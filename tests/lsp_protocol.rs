@@ -383,3 +383,75 @@ fn gantt_json_and_yaml_do_not_have_family_specific_completion_or_hover_claims_ye
         assert_eq!(hover_markdown(request_result(&messages, 3)), expected_hover);
     }
 }
+
+#[test]
+fn export_tracks_edits_rejects_stale_versions_and_forgets_closed_documents() {
+    let uri = "file:///export.puml";
+    let export = |id| json!({"jsonrpc":"2.0","id":id,"method":"puml/export","params":{"textDocument":{"uri":uri},"format":"html"}});
+    let edit = |version, text: &str| json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":uri,"version":version},"contentChanges":[{"text":text}]}});
+    let messages = run_lsp(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        open_doc_message(uri, "@startuml\nAlice -> Bob: original\n@enduml"),
+        edit(2, "@startuml\n!!!invalid syntax!!!\n@enduml"),
+        export(2),
+        edit(3, "@startuml\nclass First\nnewpage\nclass Second\n@enduml"),
+        edit(2, "stale"),
+        export(3),
+        json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}),
+        export(4),
+        json!({"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}),
+        json!({"jsonrpc":"2.0","method":"exit","params":null}),
+    ]);
+    let failed = request_result(&messages, 2);
+    assert_eq!(failed["pages"], json!([]));
+    assert!(failed["content"].is_null());
+    assert_eq!(failed["diagnostics"][0]["severity"], "error");
+    let result = request_result(&messages, 3);
+    assert_eq!(result["mediaType"], "text/html");
+    assert_eq!(result["diagnostics"], json!([]));
+    assert_eq!(result["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(result["content"], result["pages"][0]["content"]);
+    for (index, name) in ["First", "Second"].iter().enumerate() {
+        let page = &result["pages"][index];
+        assert_eq!(page["name"], format!("diagram-{}.html", index + 1));
+        assert!(page["content"].as_str().unwrap().contains(name));
+    }
+    let closed = request_result(&messages, 4);
+    assert_eq!(closed["diagnostics"][0]["code"], "E_DOCUMENT_NOT_OPEN");
+    assert!(closed.get("pages").is_none());
+}
+
+#[test]
+fn binary_export_returns_the_requested_file_type_in_the_first_page() {
+    let uri = "file:///export.mmd";
+    for (target, format, media, signature) in [
+        ("PNG", "png", "image/png", "iVBORw0KGgo"),
+        ("jpeg", "jpg", "image/jpeg", "/9j/"),
+        ("webp", "webp", "image/webp", "UklGR"),
+        ("pdf", "pdf", "application/pdf", "JVBER"),
+    ] {
+        let messages = run_lsp(vec![
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            open_doc_message(uri, "sequenceDiagram\nAlice->Bob: Hello\n"),
+            execute_command_request(
+                2,
+                "puml.export",
+                vec![json!({"uri":uri,"target":target,"frontend":"mermaid"})],
+            ),
+            json!({"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}),
+            json!({"jsonrpc":"2.0","method":"exit","params":null}),
+        ]);
+        let result = request_result(&messages, 2);
+        assert_eq!(result["diagnostics"], json!([]));
+        assert_eq!(result["format"], format);
+        assert_eq!(result["mediaType"], media);
+        assert_eq!(result["encoding"], "base64");
+        assert!(result["content"].is_null());
+        let page = &result["pages"][0];
+        assert_eq!(page["name"], format!("diagram-1.{format}"));
+        let encoded = result["contentBase64"].as_str().unwrap();
+        assert!(encoded.starts_with(signature), "{target} signature");
+        assert_eq!(encoded.len() % 4, 0);
+        assert_eq!(page["contentBase64"].as_str(), Some(encoded));
+    }
+}
