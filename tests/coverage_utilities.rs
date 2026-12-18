@@ -681,6 +681,33 @@ fn picouml_pipeline_supports_reverse_custom_arrows() {
 }
 
 #[test]
+fn picouml_pipeline_keeps_multiline_title_body_literal() {
+    let options = ParsePipelineOptions {
+        frontend: FrontendSelection::Picouml,
+        compat: CompatMode::Strict,
+        include_root: None,
+        ..ParsePipelineOptions::default()
+    };
+
+    let src = "@startpicouml\ntitle\nLogin => Dashboard\nend title\nA => B : ok\n@endpicouml\n";
+    let document =
+        parse_with_pipeline_options(src, &options).expect("picouml title block should adapt");
+    let model = puml::normalize(document).expect("normalize");
+    assert_eq!(model.title.as_deref(), Some("Login => Dashboard"));
+    let messages = model
+        .events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            puml::model::SequenceEventKind::Message {
+                from, to, label, ..
+            } => Some((from.as_str(), to.as_str(), label.as_deref().unwrap_or(""))),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(messages, vec![("A", "B", "ok <<sync>>")]);
+}
+
+#[test]
 fn library_detect_diagram_family_and_single_svg_contracts_are_deterministic() {
     let sequence = "@startuml\nA -> B: hi\n@enduml\n";
     let component = "@startuml\ncomponent API\n@enduml\n";
