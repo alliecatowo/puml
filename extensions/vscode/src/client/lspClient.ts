@@ -109,6 +109,19 @@ export class PumlLspClient {
 
     this.client = new LanguageClient('puml-lsp', 'puml-lsp', serverOptions, clientOptions);
 
+    // The extension already owns puml.renderScene (open a side editor).
+    // The server also advertises it for generic clients. Registering both
+    // throws halfway through setup and leaves earlier commands orphaned.
+    const commands = this.client.getFeature('workspace/executeCommand');
+    const register = commands.register.bind(commands);
+    commands.register = data => register({
+      ...data,
+      registerOptions: {
+        ...data.registerOptions,
+        commands: data.registerOptions.commands.filter(id => id !== 'puml.renderScene'),
+      },
+    });
+
     const trace = config.get<string>('lsp.trace', 'off');
     this.client.setTrace(trace === 'messages' ? Trace.Messages : trace === 'verbose' ? Trace.Verbose : Trace.Off);
 

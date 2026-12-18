@@ -15,7 +15,8 @@
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
 
-const EXTENSION_ID = 'puml.puml-vscode';
+const manifest = require('../../package.json');
+const EXTENSION_ID = manifest.publisher + '.' + manifest.name;
 const TIMEOUT_MS = 10000;
 
 // Minimal .puml source for smoke renders
@@ -146,10 +147,15 @@ suite('PUML Live Preview', () => {
     }
   });
 
-  test('puml.lsp.restart does not throw', async function () {
+  test('repeated LSP restart keeps extension and server commands registered', async function () {
     this.timeout(TIMEOUT_MS);
     try {
-      await vscode.commands.executeCommand('puml.lsp.restart');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await vscode.commands.executeCommand('puml.lsp.restart');
+        const commands = await vscode.commands.getCommands(true);
+        assert.ok(commands.includes('puml.applyFormat'), 'server command missing');
+        assert.ok(commands.includes('puml.renderScene'), 'extension command missing');
+      }
     } catch (err) {
       assert.fail(`puml.lsp.restart threw: ${err.message}`);
     }

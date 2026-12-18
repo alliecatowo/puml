@@ -77,18 +77,26 @@ npm run smoke
 
 ```bash
 cd extensions/vscode
+npm ci --ignore-scripts
+npm run smoke
 npm test
 ```
 
-Runs 35 fast Node.js unit tests covering: build artifact presence, source contracts,
-live-preview wiring, renderer module, export commands, check command, status bar,
-and `package.json` declarations. No VS Code process required.
+The smoke command builds the extension. The fast Node tests cover preview,
+export, diagnostics, the status bar and the extension manifest.
 
-Full `@vscode/test-electron` integration tests (activation, preview panel, restart)
-are tracked in issue #401.
+To check activation, preview and repeated language-server restarts in VS Code,
+run the following from the repository root. The test runner downloads stable
+VS Code and needs a display. Use Xvfb on headless Linux.
+
+```bash
+cargo build --locked --bin puml --bin puml-lsp
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/debug:$PATH"
+cd extensions/vscode
+npm run test:electron
+```
 
 ## Planned next steps
 
-- Wire `@vscode/test-electron` integration tests for activation, preview, and restart (issue #401).
 - Add markdown fence preview integration.
 - PDF export once #444 lands.
