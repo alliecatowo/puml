@@ -6,7 +6,10 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let mut saw_picouml_markers = false;
     let mut saw_uml_markers = false;
     let mut in_group_block = false;
-    let mut in_note_block = false;
+    // A miss applies to the rest of this diagram. Remember it per block
+    // kind so repeated unterminated openers cannot trigger quadratic scans.
+    let mut missing_closers = Vec::new();
+    let mut literal_block: Option<LiteralBlock> = None;
     let mut block_comment = BlockCommentState::default();
     let mut offset = 0usize;
 
@@ -18,12 +21,14 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
         let trimmed = line.trim();
 
         if matches_prefixed_uml_marker(trimmed, "@startpicouml") {
+            missing_closers.clear();
             saw_picouml_markers = true;
             let converted = replace_prefixed_marker(&line, "@startpicouml", "@startuml");
             out.push_line(converted, span);
             continue;
         }
         if matches_prefixed_uml_marker(trimmed, "@endpicouml") {
+            missing_closers.clear();
             saw_picouml_markers = true;
             let converted = replace_prefixed_marker(&line, "@endpicouml", "@enduml");
             out.push_line(converted, span);
@@ -32,21 +37,28 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
         if matches_prefixed_uml_marker(trimmed, "@startuml")
             || matches_prefixed_uml_marker(trimmed, "@enduml")
         {
+            missing_closers.clear();
             saw_uml_markers = true;
         }
 
-        // Multiline note bodies are literal text; never translate arrows inside.
-        if in_note_block {
-            if ends_note_block(trimmed) {
-                in_note_block = false;
+        // Multiline note/title/legend/header/footer/caption/ref bodies are
+        // literal text; never translate arrows inside.
+        if let Some(block) = literal_block {
+            if ends_literal_block(block, trimmed) {
+                literal_block = None;
             }
             out.push_line(line, span);
             continue;
         }
-        if starts_note_block(trimmed) {
-            in_note_block = true;
-            out.push_line(line, span);
-            continue;
+        if let Some(block) =
+            starts_literal_block(trimmed).filter(|block| !missing_closers.contains(block))
+        {
+            if has_literal_block_close(&source[offset..], block) {
+                literal_block = Some(block);
+                out.push_line(line, span);
+                continue;
+            }
+            missing_closers.push(block);
         }
 
         // Translate PicoUML-specific constructs.
@@ -209,6 +221,79 @@ fn starts_note_block(trimmed: &str) -> bool {
             words.next(),
             Some("left" | "right" | "over" | "top" | "bottom")
         )
+}
+
+/// A multiline block whose body the parser keeps as literal text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralBlock {
+    Note,
+    /// `title`/`legend`/`header`/`footer`/`caption`, closed by `end <key>` or `end<key>`.
+    Keyword(&'static str),
+    Ref,
+}
+
+fn starts_literal_block(trimmed: &str) -> Option<LiteralBlock> {
+    if starts_note_block(trimmed) {
+        return Some(LiteralBlock::Note);
+    }
+    if let Some(key) = starts_keyword_block(trimmed) {
+        return Some(LiteralBlock::Keyword(key));
+    }
+    starts_ref_block(trimmed).then_some(LiteralBlock::Ref)
+}
+
+fn ends_literal_block(block: LiteralBlock, trimmed: &str) -> bool {
+    match block {
+        LiteralBlock::Note => ends_note_block(trimmed),
+        LiteralBlock::Keyword(key) => {
+            trimmed.eq_ignore_ascii_case(&format!("end {key}"))
+                || trimmed.eq_ignore_ascii_case(&format!("end{key}"))
+        }
+        LiteralBlock::Ref => trimmed.eq_ignore_ascii_case("end ref"),
+    }
+}
+
+/// The parser only treats a block as multiline when its closer exists, so an
+/// unterminated opener must not swallow the remaining lines of the diagram.
+fn has_literal_block_close(rest: &str, block: LiteralBlock) -> bool {
+    for raw in rest.lines() {
+        let trimmed = raw.trim();
+        if ends_literal_block(block, trimmed) {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("@endpicouml") || lower.starts_with("@enduml") {
+            return false;
+        }
+    }
+    false
+}
+
+/// Mirrors the openers accepted by `parser::multiline::parse_multiline_keyword_block`.
+fn starts_keyword_block(trimmed: &str) -> Option<&'static str> {
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "title" => return Some("title"),
+        "header" | "left header" | "center header" | "right header" => return Some("header"),
+        "footer" | "left footer" | "center footer" | "right footer" => return Some("footer"),
+        "caption" => return Some("caption"),
+        "legend" => return Some("legend"),
+        _ => {}
+    }
+    let pos = lower.strip_prefix("legend ")?;
+    (!pos.trim().is_empty()
+        && pos
+            .split_whitespace()
+            .all(|t| matches!(t, "left" | "right" | "center" | "top" | "bottom")))
+    .then_some("legend")
+}
+
+/// True for a `ref <participants>` header that opens a multiline body (no inline `:` text).
+fn starts_ref_block(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("ref ")
+        && find_label_colon(trimmed).is_none()
+        && !trimmed["ref ".len()..].trim().is_empty()
 }
 
 fn ends_note_block(trimmed: &str) -> bool {
@@ -453,5 +538,69 @@ mod arrow_label_tests {
         assert!(text.contains("a => b"), "{text}");
         assert!(text.contains("c <= d"), "{text}");
         assert!(text.contains("A -> B : ok <<sync>>"), "{text}");
+    }
+
+    #[test]
+    fn multiline_keyword_and_ref_bodies_are_literal() {
+        for (open, close) in [
+            ("title", "end title"),
+            ("legend", "end legend"),
+            ("legend right top", "endlegend"),
+            ("header", "end header"),
+            ("left footer", "end footer"),
+            ("caption", "endcaption"),
+            ("Title", "END TITLE"),
+            ("title", "endtitle"),
+            ("center header", "endheader"),
+            ("footer", "End Footer"),
+            ("ref over A, B", "end ref"),
+            ("REF over A", "END REF"),
+        ] {
+            let src = format!(
+                "@startpicouml\n{open}\nLogin => Dashboard\nx <~ y\n{close}\nA => B : ok\n@endpicouml\n"
+            );
+            let text = adapt(&src).expect("adapt").source;
+            assert!(text.contains("\nLogin => Dashboard\n"), "{open}: {text}");
+            assert!(text.contains("\nx <~ y\n"), "{open}: {text}");
+            assert!(!text.contains("<<async>>"), "{open}: {text}");
+            assert!(text.contains("A -> B : ok <<sync>>"), "{open}: {text}");
+        }
+    }
+
+    #[test]
+    fn single_line_keywords_do_not_open_literal_blocks() {
+        let src =
+            "@startpicouml\ntitle Login\nref over A : r\ncaption c\nA => B : ok\n@endpicouml\n";
+        let text = adapt(src).expect("adapt").source;
+        assert!(text.contains("A -> B : ok <<sync>>"), "{text}");
+    }
+
+    #[test]
+    fn closers_only_end_their_own_block_kind() {
+        let src = "@startpicouml\ntitle\nend note\nx => y\nend title\nnote left of A\nend title\np => q\nend note\nA => B : ok\n@endpicouml\n";
+        let text = adapt(src).expect("adapt").source;
+        assert!(text.contains("\nx => y\n"), "{text}");
+        assert!(text.contains("\np => q\n"), "{text}");
+        assert!(text.contains("A -> B : ok <<sync>>"), "{text}");
+    }
+
+    #[test]
+    fn missing_closers_are_local_to_one_diagram() {
+        let src = "@startpicouml\ntitle\ntitle\nA => B : ok\n@endpicouml\n@startpicouml\ntitle\nx => y\nend title\n@endpicouml\n";
+        let text = adapt(src).expect("adapt").source;
+        assert!(text.contains("A -> B : ok <<sync>>"), "{text}");
+        assert!(text.contains("\nx => y\n"), "{text}");
+    }
+
+    #[test]
+    fn unterminated_block_openers_do_not_swallow_later_lines() {
+        for open in ["title", "legend", "header", "ref over A", "note left of A"] {
+            let src = format!(
+                "@startpicouml\n{open}\nA => B : ok\n@endpicouml\n@startpicouml\nC ~> D : x\nend title\n@endpicouml\n"
+            );
+            let text = adapt(&src).expect("adapt").source;
+            assert!(text.contains("A -> B : ok <<sync>>"), "{open}: {text}");
+            assert!(text.contains("C -> D : x <<async>>"), "{open}: {text}");
+        }
     }
 }
