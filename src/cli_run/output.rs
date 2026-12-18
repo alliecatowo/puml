@@ -1,10 +1,10 @@
 use super::{EXIT_INTERNAL, EXIT_IO, EXIT_VALIDATION};
 use crate::cli::OutputFormat;
 use puml::output::{
-    OutputError, OutputErrorKind, RenderedArtifactOutput, RenderedBinaryOutput,
-    render_output_pages_from_artifacts,
+    render_output_pages_from_artifacts, OutputError, OutputErrorKind, RenderedArtifactOutput,
+    RenderedBinaryOutput,
 };
-use puml::{NormalizedDocument, render_artifact_pages_from_model};
+use puml::{render_artifact_pages_from_model, NormalizedDocument};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
