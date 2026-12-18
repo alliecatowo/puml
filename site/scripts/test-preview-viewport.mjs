@@ -21,6 +21,7 @@ import {
   computeScrollEdgeCues,
   formatZoomPercent,
   shouldIgnoreKeyboardTarget,
+  allowsExpandedEscapeTarget,
   getFocusableElements,
   PreviewViewportController,
 } from '../static/js/preview-viewport.js';
@@ -1338,6 +1339,8 @@ test('keyboard shortcuts ignore editable inputs, CodeMirror, contenteditable, se
 
     for (const target of editableTargets) {
       for (const key of shortcutKeys) {
+        // Escape on a <select> intentionally dismisses expanded preview (covered separately below)
+        if (key === 'Escape' && target === frontendPicker) continue;
         const paneEv = pane.dispatch('keydown', { key, target });
         assert.equal(paneEv.defaultPrevented, false, `pane keydown "${key}" must ignore ${target.tagName || 'text'}`);
         const docEv = globalThis.document.dispatch('keydown', { key, target });
@@ -1368,6 +1371,83 @@ test('keyboard shortcuts ignore editable inputs, CodeMirror, contenteditable, se
     assert.equal(controller.getState().mode, 'auto');
     assert.equal(dispatchKey('Escape', { target: host }).defaultPrevented, true);
     assert.equal(controller.isExpanded(), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('Escape from a focused <select> inside expanded preview collapses it and restores focus (#1681)', () => {
+  // Predicate: non-text form controls allow Escape dismissal; text entry never does
+  assert.equal(allowsExpandedEscapeTarget(null), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'SELECT' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'select' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'OPTION' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'checkbox' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', getAttribute: (n) => (n === 'type' ? 'Range' : null) }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'text' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'search' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'TEXTAREA' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'DIV', isContentEditable: true }), false);
+  assert.equal(allowsExpandedEscapeTarget({ nodeType: 3, parentElement: { tagName: 'SELECT' } }), true);
+
+  for (const pickerName of ['frontendPicker', 'pagePicker']) {
+    for (const via of ['pane', 'document']) {
+      const env = createStudioMockEnv();
+      const { controller, stageFactory, dispatchKey, elements } = env;
+      const { pane, expandBtn, sourcePane, nav, footer } = elements;
+      const picker = elements[pickerName];
+      try {
+        stageFactory.nextSvg = makeMockSvg({
+          viewBox: '0 0 1660 1520',
+          fontSizes: [10, 11, 13],
+          boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+        });
+        controller.mountSvg('<svg viewBox="0 0 1660 1520"/>');
+        picker.hidden = false;
+        picker.removeAttribute('hidden');
+        expandBtn.focus();
+        controller.setExpanded(true);
+        picker.value = pickerName === 'frontendPicker' ? 'mermaid' : '2';
+        const valueBefore = picker.value;
+
+        picker.focus();
+        expandBtn.focused = false;
+        const ev = via === 'pane'
+          ? dispatchKey('Escape', { target: picker })
+          : globalThis.document.dispatch('keydown', { key: 'Escape', target: picker });
+
+        const label = `${pickerName} via ${via}`;
+        assert.equal(ev.defaultPrevented, true, `${label}: Escape must be handled`);
+        assert.equal(controller.isExpanded(), false, `${label}: Escape must collapse expanded preview`);
+        assert.equal(pane.getAttribute('aria-modal'), null, `${label}: aria-modal cleared`);
+        assert.equal(sourcePane.inert, false, `${label}: source pane no longer inert`);
+        assert.equal(nav.inert, false, `${label}: nav no longer inert`);
+        assert.equal(footer.inert, false, `${label}: footer no longer inert`);
+        assert.equal(globalThis.document.activeElement, expandBtn, `${label}: focus returns to Expand`);
+        assert.equal(expandBtn.focused, true, `${label}: Expand button focused`);
+        assert.equal(picker.value, valueBefore, `${label}: picker selection is preserved`);
+
+        // Once collapsed, Escape on the select is left alone (native behaviour preserved)
+        picker.focus();
+        const after = dispatchKey('Escape', { target: picker });
+        assert.equal(after.defaultPrevented, false, `${label}: collapsed Escape on select is not intercepted`);
+      } finally {
+        env.cleanup();
+      }
+    }
+  }
+
+  // Modifier/IME Escape on a select is still never intercepted while expanded
+  const env = createStudioMockEnv();
+  const { controller, dispatchKey, elements } = env;
+  try {
+    controller.setExpanded(true);
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) {
+      const ev = dispatchKey('Escape', { target: elements.frontendPicker, ...mod });
+      assert.equal(ev.defaultPrevented, false, `modified Escape ${JSON.stringify(mod)} must not be intercepted`);
+      assert.equal(controller.isExpanded(), true);
+    }
   } finally {
     env.cleanup();
   }

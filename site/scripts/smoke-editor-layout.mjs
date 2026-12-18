@@ -717,6 +717,27 @@ async function checkWidePreviewViewport(page, {
   assert.equal(await page.evaluate(() => document.querySelectorAll('[inert]').length), 0,
     `at ${width}px, exiting full view clears inert from background elements`);
 
+  // 8b. Escape from a focused <select> inside the expanded preview also exits (#1681)
+  const frontendPicker = page.locator('#frontend-picker');
+  await expandBtn.click();
+  await waitTwoFrames(page);
+  assert(await previewPane.evaluate((el) => el.classList.contains('is-expanded')),
+    `at ${width}px, preview re-expands before select Escape check`);
+  const pickerValueBefore = await frontendPicker.inputValue();
+  await frontendPicker.focus();
+  assert(await frontendPicker.evaluate((node) => node === document.activeElement),
+    `at ${width}px, #frontend-picker is focused inside expanded preview`);
+  await page.keyboard.press('Escape');
+  await waitTwoFrames(page);
+  assert(await previewPane.evaluate((el) => !el.classList.contains('is-expanded')),
+    `at ${width}px, Escape from #frontend-picker exits full view`);
+  assert(await expandBtn.evaluate((node) => node === document.activeElement),
+    `at ${width}px, Escape from #frontend-picker returns focus to #preview-expand-btn`);
+  assert.equal(await frontendPicker.inputValue(), pickerValueBefore,
+    `at ${width}px, Escape from #frontend-picker preserves the selected dialect`);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[inert]').length), 0,
+    `at ${width}px, Escape from #frontend-picker clears inert from background elements`);
+
   // 9. Mobile return to editing
   if (mobile) {
     await page.getByRole('link', { name: 'Jump to source' }).click();

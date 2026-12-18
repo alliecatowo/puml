@@ -333,6 +333,31 @@ export function formatZoomPercent(scale) {
   return `${Math.round(scale * 100)}%`;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit',
+]);
+
+/**
+ * Return `true` when the target is a non-text form control (e.g. `<select>`,
+ * checkbox, range) where Escape carries no editing meaning, so the expanded
+ * preview may still be dismissed with Escape. Text-entry fields, CodeMirror and
+ * contenteditable regions are excluded so Escape never interrupts typing.
+ */
+export function allowsExpandedEscapeTarget(target) {
+  if (!target) return false;
+  const el = target.nodeType === 3 ? target.parentElement : target;
+  if (!el) return false;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (tag === 'SELECT' || tag === 'OPTION') return true;
+  if (tag === 'INPUT') {
+    const rawType = typeof el.type === 'string' && el.type
+      ? el.type
+      : (typeof el.getAttribute === 'function' ? el.getAttribute('type') : '');
+    return NON_TEXT_INPUT_TYPES.has(String(rawType || '').toLowerCase());
+  }
+  return false;
+}
+
 /**
  * Return `true` when keyboard events target an editable or native form control
  * whose keys must never be hijacked by preview viewport shortcuts.
@@ -1692,13 +1717,14 @@ export class PreviewViewportController {
       if (this._handleExpandedTab(e)) return;
       if (e.defaultPrevented) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (shouldIgnoreKeyboardTarget(e.target)) return;
-
-      if (e.key === 'Escape' && this.expanded) {
+      if (e.key === 'Escape' && this.expanded && (
+        !shouldIgnoreKeyboardTarget(e.target) || allowsExpandedEscapeTarget(e.target)
+      )) {
         e.preventDefault();
         this.setExpanded(false, { restoreFocus: true });
         return;
       }
+      if (shouldIgnoreKeyboardTarget(e.target)) return;
 
       if (!this.hasSvg) return;
 
@@ -1763,11 +1789,10 @@ export class PreviewViewportController {
       if (!this.expanded || e.isComposing || e.defaultPrevented) return;
       if (this._handleExpandedTab(e)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (shouldIgnoreKeyboardTarget(e.target)) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        this.setExpanded(false, { restoreFocus: true });
-      }
+      if (e.key !== 'Escape') return;
+      if (shouldIgnoreKeyboardTarget(e.target) && !allowsExpandedEscapeTarget(e.target)) return;
+      e.preventDefault();
+      this.setExpanded(false, { restoreFocus: true });
     };
     document.addEventListener('keydown', this._onDocumentKeyDown);
 
