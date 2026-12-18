@@ -1,15 +1,15 @@
 use crate::ast::NoteKind;
-use crate::scene::Scene;
+use crate::scene::{NoteBox, Scene};
 
-pub(super) fn render_sequence_note_shape(
-    out: &mut String,
-    kind: NoteKind,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    scene: &Scene,
-) {
+pub(super) fn render_sequence_note_shape(out: &mut String, note: &NoteBox, scene: &Scene) {
+    let NoteBox {
+        kind,
+        x,
+        y,
+        width,
+        height,
+        ..
+    } = *note;
     let fill = &scene.style.note_background_color;
     let stroke = &scene.style.note_border_color;
     match kind {
@@ -33,7 +33,7 @@ pub(super) fn render_sequence_note_shape(
             ));
         }
         NoteKind::Hexagonal => {
-            let cut = 16.min(width / 5).max(8);
+            let cut = note.hex_bevel();
             out.push_str(&format!(
                 "<polygon points=\"{},{} {},{} {},{} {},{} {},{} {},{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>",
                 x + cut,

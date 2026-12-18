@@ -115,6 +115,17 @@ pub struct NoteBox {
     pub text: String,
 }
 
+impl NoteBox {
+    pub(crate) const MAX_HEX_BEVEL: i32 = 16;
+
+    pub(crate) fn hex_bevel(&self) -> i32 {
+        match self.kind {
+            NoteKind::Hexagonal => (self.width / 5).clamp(8, Self::MAX_HEX_BEVEL),
+            _ => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GroupBox {
     pub kind: String,
@@ -167,12 +178,11 @@ pub struct LayoutOptions {
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
-            // Sequence density retune (#1371): tuned to match PlantUML's default
-            // participant column width (~100px center-to-center), participant box
-            // width (~80px), and message row height (~28px).  The prior values
-            // (160/120/40) produced 2.80–3.31× area ratios vs PlantUML; these
-            // values target ≤ 2.0× on the four audited fixtures.
-            margin: 16,
+            // Content-driven sequence column sizing (#88) uses compact outer
+            // margins (8px, matching class/object margins) while keeping
+            // `participant_width` (80px) and `participant_spacing` (100px) as
+            // the preferred wrapping budgets for headers and messages.
+            margin: 8,
             participant_spacing: 100,
             participant_width: 80,
             participant_height: 32,

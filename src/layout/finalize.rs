@@ -113,7 +113,7 @@ pub(super) fn finish_sequence_scene(
         })
         .collect::<Vec<_>>();
 
-    let participant_group_padding = document.style.box_padding.unwrap_or(12).max(0);
+    let participant_group_padding = document.style.box_padding.unwrap_or(12).clamp(0, 2000);
     let participant_group_bottom = if footboxes.is_empty() {
         lifeline_end + participant_group_padding
     } else {
@@ -149,13 +149,18 @@ pub(super) fn finish_sequence_scene(
             10
         };
         let y = participant_top - header_band;
+        let (box_title_min_width, _) =
+            group_content_min_size("box", participant_group.label.as_deref());
+        let box_width = (max_right - min_left)
+            .saturating_add(participant_group_padding.saturating_mul(2))
+            .max(box_title_min_width);
         groups.push(GroupBox {
             kind: "box".to_string(),
             label: participant_group.label.clone(),
             color: participant_group.color.clone(),
-            x: min_left - participant_group_padding,
+            x: min_left.saturating_sub(participant_group_padding),
             y,
-            width: (max_right - min_left) + (participant_group_padding * 2),
+            width: box_width,
             height: (participant_group_bottom - y).max(participant_height + header_band),
             separators: Vec::new(),
         });
@@ -189,7 +194,17 @@ pub(super) fn finish_sequence_scene(
         );
     }
 
-    let mut width = (max_participant_right + options.margin).max(options.margin * 2 + 200);
+    let safe_margin = options.margin.max(0);
+    let shifted_participant_right = participants
+        .iter()
+        .chain(footboxes.iter())
+        .map(|participant| participant.x.saturating_add(participant.width))
+        .max()
+        .unwrap_or(max_participant_right);
+    let mut width = shifted_participant_right
+        .saturating_add(safe_margin)
+        .max(safe_margin.saturating_mul(2).saturating_add(40))
+        .max(40);
     for n in &notes {
         width = width.max(n.x + n.width + options.margin);
     }
@@ -210,11 +225,16 @@ pub(super) fn finish_sequence_scene(
             let text_width = estimate_text_px_width(line);
             let (_, right) =
                 message_label_bounds(m.x1, m.x2, text_width, document.style.message_align);
-            width = width.max(right + options.margin);
+            let right_guard = if right > shifted_participant_right {
+                8
+            } else {
+                0
+            };
+            width = width.max(right + right_guard + options.margin);
         }
     }
-    width = width.max(metadata_block_right_edge(&header, options.margin));
-    width = width.max(metadata_block_right_edge(&title, options.margin));
+    width = width.max(metadata_block_right_edge(&header, safe_margin));
+    width = width.max(title_block_right_edge(&title, safe_margin));
 
     let lower_metadata_max_chars = title_max_chars;
     let caption_lines = document.caption.as_ref().map(|text| {
@@ -238,10 +258,15 @@ pub(super) fn finish_sequence_scene(
         width = width.max(legend_width + (options.margin * 2));
     }
 
+    let max_group_bottom = groups
+        .iter()
+        .map(|group| group.y + group.height)
+        .max()
+        .unwrap_or(0);
     let min_bottom = if footboxes.is_empty() {
-        lifeline_end + options.footer_height
+        (lifeline_end + options.footer_height).max(max_group_bottom)
     } else {
-        lifeline_end + participant_height
+        (lifeline_end + participant_height).max(max_group_bottom)
     };
     let height = (min_bottom + lower_metadata_height + options.margin)
         .max(participant_top + participant_height + 80);

@@ -1,4 +1,7 @@
-use crate::render::text_metrics::{chunk_text, default_monospace_width};
+use crate::render::text_metrics::{
+    chunk_text, default_monospace_width, estimate_monospace_12_px_width, fragment_notch_min_width,
+    FRAGMENT_NOTCH_FRAME_MARGIN,
+};
 use crate::scene::{Label, LayoutOptions, TextOverflowPolicy};
 use crate::theme::MessageAlign;
 
@@ -40,6 +43,27 @@ pub(super) fn metadata_block_right_edge(label: &Option<Label>, margin: i32) -> i
                 .lines
                 .iter()
                 .map(|line| label.x + estimate_text_px_width(line) + margin)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+/// Sequence diagram titles render at `font-size="18"` (`~11px/char` in
+/// monospace) rather than `12px` (`7px/char`). Scale width accordingly so a
+/// title over a narrow 1–2 participant diagram does not clip the right border.
+pub(super) fn title_block_right_edge(label: &Option<Label>, margin: i32) -> i32 {
+    label
+        .as_ref()
+        .map(|label| {
+            label
+                .lines
+                .iter()
+                .map(|line| {
+                    let base = estimate_text_px_width(line);
+                    let title_px = (base.saturating_mul(11) + 6) / 7;
+                    label.x.saturating_add(title_px).saturating_add(margin)
+                })
                 .max()
                 .unwrap_or(0)
         })
@@ -298,7 +322,7 @@ pub(super) fn multiline_metrics(text: &str) -> (i32, i32) {
     let mut max_width = 0;
     let mut lines = 0;
     for line in text.split('\n') {
-        max_width = max_width.max(estimate_text_px_width(line));
+        max_width = max_width.max(estimate_monospace_12_px_width(line));
         lines += 1;
     }
     (max_width, lines)
@@ -307,17 +331,22 @@ pub(super) fn multiline_metrics(text: &str) -> (i32, i32) {
 pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i32) {
     if kind.eq_ignore_ascii_case("box") {
         let min_width = label
-            .map(|label| estimate_text_px_width(label) + (GROUP_TEXT_INSET_X * 2))
+            .map(|label| estimate_monospace_12_px_width(label) + (GROUP_TEXT_INSET_X * 2))
             .unwrap_or(0);
         return (min_width, 0);
     }
     let Some(label) = label else {
-        return (0, 0);
+        let min_width = if kind.eq_ignore_ascii_case("ref") {
+            0
+        } else {
+            fragment_notch_min_width(kind).saturating_add(FRAGMENT_NOTCH_FRAME_MARGIN)
+        };
+        return (min_width, 0);
     };
     let mut lines = label.split('\n');
     let header = lines.next().unwrap_or("");
     let header_text = format!("{kind} {header}");
-    let mut max_width = estimate_text_px_width(header_text.trim());
+    let mut max_width = estimate_monospace_12_px_width(header_text.trim());
     let mut height = GROUP_HEADER_BASELINE_Y + GROUP_BOTTOM_PADDING;
 
     if kind.eq_ignore_ascii_case("ref") {
@@ -331,7 +360,7 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
             if lower.starts_with("over ") || lower == "over" {
                 continue;
             }
-            max_width = max_width.max(estimate_text_px_width(line));
+            max_width = max_width.max(estimate_monospace_12_px_width(line));
             body_lines += 1;
         }
         // GROUP_REF_BODY_BASELINE_Y reserves space for the header notch + one line.
@@ -339,9 +368,15 @@ pub(super) fn group_content_min_size(kind: &str, label: Option<&str>) -> (i32, i
         height = GROUP_REF_BODY_BASELINE_Y
             + (body_lines.saturating_sub(1).max(0) * TEXT_LINE_HEIGHT)
             + GROUP_BOTTOM_PADDING;
+        return (max_width + (GROUP_TEXT_INSET_X * 2), height);
     }
 
-    (max_width + (GROUP_TEXT_INSET_X * 2), height)
+    let notch_width =
+        fragment_notch_min_width(header_text.trim()).saturating_add(FRAGMENT_NOTCH_FRAME_MARGIN);
+    (
+        (max_width + GROUP_TEXT_INSET_X * 2).max(notch_width),
+        height,
+    )
 }
 
 pub(super) fn else_separator_label(label: Option<&str>) -> String {
@@ -409,8 +444,9 @@ pub(super) fn message_label_lines(
         (x2 - x1).abs().max(min_span) - 16
     };
     let tx = ((x1 + x2) / 2) + 2;
+    let effective_tx = tx.max(options.margin + 8 + ((x2 - x1).abs() / 2) + 2);
     let max_chars_by_span = (span_px / 7).max(1) as usize;
-    let max_chars_by_left_edge = ((tx * 2) / 7).max(1) as usize;
+    let max_chars_by_left_edge = ((effective_tx * 2) / 7).max(1) as usize;
     let mut max_chars = max_chars_by_span.min(max_chars_by_left_edge);
     if starts_with_autonumber_prefix(label) {
         max_chars = max_chars.saturating_add(4);
