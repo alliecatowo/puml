@@ -93,6 +93,77 @@ impl GraphStyleCascade {
         }
     }
 
+    /// Project typed graph colours onto the normalized model as well as the
+    /// render-time builder. Never flatten an unrelated ancestor or selector.
+    pub(crate) fn apply_graph_rule(
+        &mut self,
+        rule: &crate::ast::style::StyleRule,
+        span: Span,
+        warnings: &mut Vec<Diagnostic>,
+    ) {
+        use crate::ast::style::{
+            PName, SName,
+            SelectorSegment::{Stereotype, Tag},
+        };
+        use GraphStyleFamily::{Class, Component, Deployment};
+        let leaf = match rule.selector_path.as_slice() {
+            [leaf] => leaf,
+            [parent, leaf]
+                if matches!(
+                    (self.family, parent.segments.as_slice()),
+                    (Class, [Tag(SName::ClassDiagram)])
+                        | (Component, [Tag(SName::ComponentDiagram)])
+                        | (Deployment, [Tag(SName::DeploymentDiagram)])
+                ) =>
+            {
+                leaf
+            }
+            _ => return,
+        };
+        let (target, scope) = match leaf.segments.as_slice() {
+            [Tag(tag)] => (*tag, String::new()),
+            [Tag(tag @ (SName::Class_ | SName::Component)), Stereotype(name)] => {
+                (*tag, format!("<<{name}>>"))
+            }
+            _ => return,
+        };
+        let prefix = match (self.family, target) {
+            (Class, SName::Class_) => "class",
+            (Component, SName::Component) => "component",
+            (Component, SName::Interface_) => "interface",
+            (Component, SName::Port) => "port",
+            (Deployment, SName::Node) => "node",
+            (Deployment, SName::Database) => "database",
+            (Deployment, SName::Cloud) => "cloud",
+            (Deployment, SName::Queue) => "queue",
+            (Deployment, SName::Storage) => "storage",
+            (Deployment, SName::Artifact) => "artifact",
+            (Deployment, SName::Frame) => "frame",
+            (Deployment, SName::Folder) => "folder",
+            (Deployment, SName::File) => "file",
+            (_, SName::Arrow) => "arrow",
+            _ => return,
+        };
+        for (property, value) in &rule.properties {
+            let suffix = match (target, property) {
+                (SName::Arrow, PName::LineColor) => "color",
+                (SName::Arrow, _) => continue,
+                (_, PName::BackgroundColor) => "backgroundcolor",
+                (_, PName::LineColor) => "bordercolor",
+                (_, PName::FontColor) => "fontcolor",
+                (SName::Class_, PName::HeadColor) => "headerbackgroundcolor",
+                _ => continue,
+            };
+            self.apply_style_value(
+                &format!("{prefix}{suffix}{scope}"),
+                &value.to_display_string(),
+                span,
+                warnings,
+                StyleSource::StyleBlock,
+            );
+        }
+    }
+
     pub fn apply_style_param(
         &mut self,
         selector: Option<&str>,

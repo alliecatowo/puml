@@ -302,6 +302,34 @@ Response payload:
 
 ---
 
+## Selecting a frontend
+
+Choose `compile_with_options` when the editor knows the input dialect or supplies
+an include directory or preprocessor variables. The compiler parses once with
+those settings. Diagnostics, document symbols, the model summary and rendered
+pages all use that document. Semantic tokens describe the original buffer.
+Use the same options with `dispatch_with_options` for a worker compile request.
+
+```rust
+use puml::{compile_with_options, FrontendSelection, ParsePipelineOptions};
+
+let source = "@startpicouml\nAlice => Bob : request\n@endpicouml\n";
+let options = ParsePipelineOptions {
+    frontend: FrontendSelection::Picouml,
+    ..Default::default()
+};
+let result = compile_with_options(source, &options).unwrap();
+assert!(result.ok);
+assert_eq!(result.family, "sequence");
+assert_eq!(result.model_summary.node_count, 2);
+assert_eq!(result.svg_pages.len(), 1);
+```
+
+A warning may accompany a usable preview. Check `result.ok` before exporting.
+An error leaves `svg_pages` empty, even if some symbols could be recovered.
+Local includes require an explicit `include_root`. URL includes remain disabled
+by default.
+
 ## Rust API quick reference
 
 ```rust

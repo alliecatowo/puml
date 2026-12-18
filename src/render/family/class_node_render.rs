@@ -531,9 +531,10 @@ pub(super) fn render_class_node(
         if is_family_style_member(raw_text) {
             continue;
         }
-        // Auto-insert divider before the first operation when no explicit divider exists (fix #468)
+        // Auto-insert divider before the first operation when no explicit divider exists (fix #468).
+        // Place at `my - 11` so the rule clears the first method's visibility glyph (top at `my - 9`).
         if auto_divider == Some(midx) {
-            let div_y = my - 8;
+            let div_y = my - 11;
             out.push_str(&format!(
                 "<line x1=\"{x}\" y1=\"{div_y}\" x2=\"{x2}\" y2=\"{div_y}\" stroke=\"{stroke}\" stroke-width=\"1\"/>",
                 x2 = x + w

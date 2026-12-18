@@ -1,18 +1,23 @@
-use crate::{source::Span, Diagnostic};
+use crate::{
+    frontend::{FrontendBuilder, FrontendResult},
+    source::Span,
+    Diagnostic,
+};
 
 use super::common::strip_mermaid_comment;
 
-pub(super) fn adapt_mermaid_sequence(source: &str) -> Result<String, Diagnostic> {
-    let mut out = Vec::new();
+pub(super) fn adapt_mermaid_sequence(source: &str) -> Result<FrontendResult, Diagnostic> {
+    let mut out = FrontendBuilder::new();
     let mut saw_non_empty = false;
     let mut saw_sequence_header = false;
     let mut block_stack: Vec<&'static str> = Vec::new();
     let mut offset = 0usize;
 
-    for raw_line in source.lines() {
+    for line_with_ending in source.split_inclusive('\n') {
+        let raw_line = line_with_ending.trim_end_matches(['\r', '\n']);
         let line = strip_mermaid_comment(raw_line).trim();
         let span = Span::new(offset, offset + raw_line.len());
-        offset += raw_line.len() + 1;
+        offset += line_with_ending.len();
 
         if line.is_empty() || line.starts_with("%%") {
             continue;
@@ -32,22 +37,22 @@ pub(super) fn adapt_mermaid_sequence(source: &str) -> Result<String, Diagnostic>
         }
 
         if let Some(converted) = adapt_mermaid_declaration(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
         if let Some(converted) = adapt_mermaid_message(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
         if let Some(converted) = adapt_mermaid_note(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
         if let Some(converted) = adapt_mermaid_lifecycle(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
@@ -58,39 +63,39 @@ pub(super) fn adapt_mermaid_sequence(source: &str) -> Result<String, Diagnostic>
                     output,
                 } => {
                     block_stack.push(mermaid_kind);
-                    out.push(output);
+                    out.push_line(output, span);
                 }
-                MermaidSequenceBlock::Else(output) => out.push(output),
+                MermaidSequenceBlock::Else(output) => out.push_line(output, span),
                 MermaidSequenceBlock::End => {
                     let output = if matches!(block_stack.pop(), Some("box")) {
                         "end box".to_string()
                     } else {
                         "end".to_string()
                     };
-                    out.push(output);
+                    out.push_line(output, span);
                 }
             }
             continue;
         }
 
         if let Some(converted) = adapt_mermaid_create_destroy(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
         if let Some(converted) = adapt_mermaid_link(line) {
-            out.push(converted);
+            out.push_line(converted, span);
             continue;
         }
 
         if line.eq_ignore_ascii_case("autonumber") {
-            out.push("autonumber".to_string());
+            out.push_line("autonumber", span);
             continue;
         }
 
         if let Some(title) = line.strip_prefix("title ") {
             if !title.trim().is_empty() {
-                out.push(format!("title {}", title.trim()));
+                out.push_line(format!("title {}", title.trim()), span);
                 continue;
             }
         }
@@ -117,7 +122,7 @@ pub(super) fn adapt_mermaid_sequence(source: &str) -> Result<String, Diagnostic>
         ));
     }
 
-    Ok(out.join("\n"))
+    Ok(out.finish())
 }
 
 fn adapt_mermaid_declaration(line: &str) -> Option<String> {

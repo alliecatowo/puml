@@ -11,7 +11,15 @@ retained for **90 days**.  Two separate artifact bundles are produced per run:
 | `main-benchmarks-<sha>` | 90 days | Full benchmark suite (all files listed below) |
 | `render-check-report-<sha>` | 90 days | Render check subset: `render_check_latest.json`, `latest_trend.json`, `latest_trend.md` |
 
+The PR performance job also uploads `pr-benchmarks-<sha>` when it measures a pair.
+Both workflows use a fresh directory per run. Early failures can leave an incomplete
+bundle or no bundle.
+
 ## Artifact Files
+
+### `latest_reference.json`
+Independent measurements of the pinned reference in the same session as `latest.json`.
+The mode, compiler settings, timing backend and fixture digests must match.
 
 ### `render_check_latest.json`
 Machine-readable docs render check report produced by `scripts/render_check.py`.
@@ -60,29 +68,30 @@ categories such as `match`, `drift`, and `jar-only` so remaining partial
 PlantUML gaps stay fixture-backed even when the external oracle is unavailable.
 
 ### `latest_trend.json`
-Trend data produced by `scripts/bench.sh`. Tracks per-scenario mean render
-times across successive runs.  Keys: `generated_at_utc`, `mode` (`full`|`quick`),
-`scenarios[]` each with `name`, `mean_ms`, `gate_limit_ms`, `gate_passed`.
+The trend records `timestamp_utc`, `mode`, `benchmark_policy`, `baseline`, `environment`
+and a `scenarios` list. Each row includes `name`, `current_mean_ms`, `previous_mean_ms`,
+`delta_ms` and `delta_pct`. The baseline kind identifies a paired or historical comparison.
 
 ### `latest_trend.md`
 Human-readable Markdown table rendered from `latest_trend.json`.
 Suitable for pasting into GitHub comments or issue comments.
 
 ### `latest.json` / `latest.csv` / `latest.md`
-Raw hyperfine benchmark output for the most recent run.
+Candidate results from the Python monotonic timer, with one new non-login process per invocation.
 
 ### `baseline_full.json` / `baseline_quick.json`
-Gate baselines.  Regression checks compare `latest*.json` against the
-appropriate baseline.  Baselines are **not** auto-updated; use
-`./scripts/bench.sh --update-baseline` after intentional review.
+Historical trends use the matching mode. Enforced runs compare to `latest_reference.json`.
+Refresh a historical baseline only after intentional review with
+`./scripts/bench.sh --update-baseline` and the appropriate mode.
 
 ## How to Read a Trend
 
 1. Download the `render-check-report-<sha>` artifact from the Actions run you care about.
 2. Open `latest_trend.md` for a quick human summary.
-3. For programmatic analysis, parse `latest_trend.json`:
-   - Any `gate_passed: false` entry is a regression against the baseline.
-   - `mean_ms` values > `gate_limit_ms` indicate absolute limit breaches.
+3. Check the absolute mean limit and the two regression thresholds in `benchmark_policy`.
+   Regression requires both the percentage and the millisecond delta to exceed their limits.
+4. Use the full benchmark artifact and the [evaluator command](README.md#gate-profiles)
+   for the exact result. Displayed trend values are rounded.
 
 ## Oracle Diffs
 
