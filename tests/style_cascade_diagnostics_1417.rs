@@ -127,3 +127,31 @@ fn named_color_value_no_error() {
         "named colour must not emit E_STYLE_BAD_VALUE; got: {warnings:?}"
     );
 }
+
+#[test]
+fn cyborg_canvas_and_accent_are_rendered() {
+    let svg =
+        puml::render_source_to_svg(include_str!("fixtures/themes/cyborg_smoke.puml")).unwrap();
+    assert!(svg.contains(r##"<rect width="100%" height="100%" fill="#060606""##));
+    assert!(svg.contains(r##"stroke="#2a9fd6""##));
+}
+
+#[test]
+fn reddress_darkblue_has_white_labels_on_navy() {
+    let svg =
+        puml::render_source_to_svg(include_str!("fixtures/themes/reddress-darkblue_smoke.puml"))
+            .unwrap();
+    assert!(svg.contains(r##"<rect width="100%" height="100%" fill="#0f1f38""##));
+    let mut labels = svg.split("<text ").skip(1).peekable();
+    assert!(labels.peek().is_some());
+    for label in labels {
+        assert!(
+            label
+                .split('>')
+                .next()
+                .unwrap()
+                .contains(r##"fill="#ffffff""##),
+            "{label}"
+        );
+    }
+}

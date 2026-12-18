@@ -250,6 +250,7 @@ fn is_color_property(pname: PName) -> bool {
         PName::FontColor
             | PName::BackgroundColor
             | PName::LineColor
+            | PName::AccentColor
             | PName::HeadColor
             | PName::HyperLinkColor
             | PName::MarkerColor

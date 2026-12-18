@@ -422,7 +422,7 @@ pub(super) fn normalize_extended_family(document: Document) -> Result<FamilyDocu
             // Phase B (#1404): push typed `<style>` block rules into the builder.
             // Phase E (#1417): diagnostic emission wired through push_with_warnings.
             StatementKind::StyleBlock(block) => {
-                family_styles.push_style_block(block, &mut ext_warnings);
+                family_styles.push_style_block(block, family_kind, stmt.span, &mut ext_warnings);
             }
             StatementKind::Scale(body) => {
                 common.scale(&body);

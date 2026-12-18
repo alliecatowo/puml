@@ -398,6 +398,9 @@ pub(super) fn normalize_stub_family(document: Document) -> Result<FamilyDocument
             StatementKind::StyleBlock(block) => {
                 for rule in block.rules {
                     if rule.scheme == crate::ast::style::StyleScheme::Regular {
+                        if family_kind == DiagramKind::Class {
+                            style_cascade.apply_graph_rule(&rule, stmt.span, &mut warnings);
+                        }
                         style_builder.push_with_warnings(rule, &mut warnings);
                     }
                 }
@@ -637,6 +640,10 @@ fn apply_style_builder_to_salt(
         salt.border_color = c;
     }
 
+    if let Some(c) = color(&diagram_q, PName::AccentColor) {
+        salt.accent_fill = c;
+    }
+
     // Salt widget selectors may appear as top-level selectors.
 
     // button { BackgroundColor / FontColor }
@@ -657,16 +664,16 @@ fn apply_style_builder_to_salt(
         salt.input_text_color = c;
     }
 
-    // menu { BackgroundColor }
-    let menu_q = StyleQuery::tags([SName::Menu]);
-    if let Some(c) = color(&menu_q, PName::BackgroundColor) {
-        salt.menu_fill = c;
-    }
-
-    // tab { BackgroundColor }
-    let tab_q = StyleQuery::tags([SName::Tab]);
-    if let Some(c) = color(&tab_q, PName::BackgroundColor) {
-        salt.tab_fill = c;
+    for (tag, fill) in [
+        (SName::Menu, &mut salt.menu_fill),
+        (SName::Tab, &mut salt.tab_fill),
+        (SName::Scrollbar, &mut salt.scroll_fill),
+        (SName::Checkbox, &mut salt.checkbox_fill),
+        (SName::Radio, &mut salt.radio_fill),
+    ] {
+        if let Some(c) = color(&StyleQuery::tags([tag]), PName::BackgroundColor) {
+            *fill = c;
+        }
     }
 
     // header { BackgroundColor / FontColor }

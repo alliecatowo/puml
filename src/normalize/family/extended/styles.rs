@@ -34,10 +34,18 @@ impl ExtendedFamilyStyles {
     pub(super) fn push_style_block(
         &mut self,
         block: crate::ast::style::StyleBlock,
+        family_kind: DiagramKind,
+        span: crate::source::Span,
         warnings: &mut Vec<Diagnostic>,
     ) {
         for rule in block.rules {
             if rule.scheme == crate::ast::style::StyleScheme::Regular {
+                if matches!(
+                    family_kind,
+                    DiagramKind::Component | DiagramKind::Deployment
+                ) {
+                    self.graph_style.apply_graph_rule(&rule, span, warnings);
+                }
                 self.style_builder.push_with_warnings(rule, warnings);
             }
         }
