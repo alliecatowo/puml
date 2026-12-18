@@ -6,6 +6,10 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
     let mut saw_picouml_markers = false;
     let mut saw_uml_markers = false;
     let mut in_group_block = false;
+    // A miss applies to the rest of this diagram. Remember it per block
+    // kind so repeated unterminated openers cannot trigger quadratic scans.
+    let mut missing_closers = Vec::new();
+    let mut literal_block: Option<LiteralBlock> = None;
     let mut block_comment = BlockCommentState::default();
     let mut offset = 0usize;
 
@@ -17,12 +21,14 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
         let trimmed = line.trim();
 
         if matches_prefixed_uml_marker(trimmed, "@startpicouml") {
+            missing_closers.clear();
             saw_picouml_markers = true;
             let converted = replace_prefixed_marker(&line, "@startpicouml", "@startuml");
             out.push_line(converted, span);
             continue;
         }
         if matches_prefixed_uml_marker(trimmed, "@endpicouml") {
+            missing_closers.clear();
             saw_picouml_markers = true;
             let converted = replace_prefixed_marker(&line, "@endpicouml", "@enduml");
             out.push_line(converted, span);
@@ -31,7 +37,28 @@ pub(crate) fn adapt(source: &str) -> Result<FrontendResult, Diagnostic> {
         if matches_prefixed_uml_marker(trimmed, "@startuml")
             || matches_prefixed_uml_marker(trimmed, "@enduml")
         {
+            missing_closers.clear();
             saw_uml_markers = true;
+        }
+
+        // Multiline note/title/legend/header/footer/caption/ref bodies are
+        // literal text; never translate arrows inside.
+        if let Some(block) = literal_block {
+            if ends_literal_block(block, trimmed) {
+                literal_block = None;
+            }
+            out.push_line(line, span);
+            continue;
+        }
+        if let Some(block) =
+            starts_literal_block(trimmed).filter(|block| !missing_closers.contains(block))
+        {
+            if has_literal_block_close(&source[offset..], block) {
+                literal_block = Some(block);
+                out.push_line(line, span);
+                continue;
+            }
+            missing_closers.push(block);
         }
 
         // Translate PicoUML-specific constructs.
@@ -144,6 +171,141 @@ fn adapt_picouml_line(line: &str, in_group_block: &mut bool) -> Option<String> {
     None
 }
 
+/// Find a shorthand arrow only in the part of the line before the label colon,
+/// so arrow-like text in labels, notes and titles is preserved.
+fn find_arrow_before_label(line: &str, arrow: &str) -> Option<usize> {
+    let head_end = find_label_colon(line).unwrap_or(line.len());
+    line[..head_end].find(arrow)
+}
+
+/// Index of the first `:` that is not inside a double-quoted name.
+fn find_label_colon(s: &str) -> Option<usize> {
+    let mut in_quote = false;
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => in_quote = !in_quote,
+            ':' if !in_quote => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `rest` into (endpoint, optional label) at the first unquoted `:`.
+fn split_label(rest: &str) -> (&str, Option<&str>) {
+    match find_label_colon(rest) {
+        Some(i) => (rest[..i].trim(), Some(rest[i + 1..].trim())),
+        None => (rest.trim(), None),
+    }
+}
+
+/// A participant endpoint is a single plain token or a fully quoted name.
+fn is_endpoint(s: &str) -> bool {
+    if let Some(inner) = s.strip_prefix('"') {
+        return !inner.is_empty()
+            && inner.ends_with('"')
+            && !inner[..inner.len() - 1].contains('"');
+    }
+    !s.contains(char::is_whitespace) && !s.contains('"') && !s.contains("->") && !s.contains("<-")
+}
+
+/// True for a note header that opens a multiline body (no inline `:` text).
+fn starts_note_block(trimmed: &str) -> bool {
+    if find_label_colon(trimmed).is_some() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    matches!(words.next(), Some("note" | "hnote" | "rnote"))
+        && matches!(
+            words.next(),
+            Some("left" | "right" | "over" | "top" | "bottom")
+        )
+}
+
+/// A multiline block whose body the parser keeps as literal text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralBlock {
+    Note,
+    /// `title`/`legend`/`header`/`footer`/`caption`, closed by `end <key>` or `end<key>`.
+    Keyword(&'static str),
+    Ref,
+}
+
+fn starts_literal_block(trimmed: &str) -> Option<LiteralBlock> {
+    if starts_note_block(trimmed) {
+        return Some(LiteralBlock::Note);
+    }
+    if let Some(key) = starts_keyword_block(trimmed) {
+        return Some(LiteralBlock::Keyword(key));
+    }
+    starts_ref_block(trimmed).then_some(LiteralBlock::Ref)
+}
+
+fn ends_literal_block(block: LiteralBlock, trimmed: &str) -> bool {
+    match block {
+        LiteralBlock::Note => ends_note_block(trimmed),
+        LiteralBlock::Keyword(key) => {
+            trimmed.eq_ignore_ascii_case(&format!("end {key}"))
+                || trimmed.eq_ignore_ascii_case(&format!("end{key}"))
+        }
+        LiteralBlock::Ref => trimmed.eq_ignore_ascii_case("end ref"),
+    }
+}
+
+/// The parser only treats a block as multiline when its closer exists, so an
+/// unterminated opener must not swallow the remaining lines of the diagram.
+fn has_literal_block_close(rest: &str, block: LiteralBlock) -> bool {
+    for raw in rest.lines() {
+        let trimmed = raw.trim();
+        if ends_literal_block(block, trimmed) {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("@endpicouml") || lower.starts_with("@enduml") {
+            return false;
+        }
+    }
+    false
+}
+
+/// Mirrors the openers accepted by `parser::multiline::parse_multiline_keyword_block`.
+fn starts_keyword_block(trimmed: &str) -> Option<&'static str> {
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "title" => return Some("title"),
+        "header" | "left header" | "center header" | "right header" => return Some("header"),
+        "footer" | "left footer" | "center footer" | "right footer" => return Some("footer"),
+        "caption" => return Some("caption"),
+        "legend" => return Some("legend"),
+        _ => {}
+    }
+    let pos = lower.strip_prefix("legend ")?;
+    (!pos.trim().is_empty()
+        && pos
+            .split_whitespace()
+            .all(|t| matches!(t, "left" | "right" | "center" | "top" | "bottom")))
+    .then_some("legend")
+}
+
+/// True for a `ref <participants>` header that opens a multiline body (no inline `:` text).
+fn starts_ref_block(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("ref ")
+        && find_label_colon(trimmed).is_none()
+        && !trimmed["ref ".len()..].trim().is_empty()
+}
+
+fn ends_note_block(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some("end"), Some("note" | "hnote" | "rnote"), None)
+            | (Some("endnote" | "endhnote" | "endrnote"), None, None)
+    )
+}
+
 /// Convert PicoUML custom arrow syntax to PlantUML with stereotype suffix.
 fn adapt_picouml_arrow(
     line: &str,
@@ -152,25 +314,19 @@ fn adapt_picouml_arrow(
     stereotype: &str,
 ) -> Option<String> {
     // We require ` : ` to distinguish an arrow with label.  The arrow may appear with or without label.
-    let arrow_idx = line.find(pico_arrow)?;
+    let arrow_idx = find_arrow_before_label(line, pico_arrow)?;
     let before = &line[..arrow_idx];
     let after = &line[arrow_idx + pico_arrow.len()..];
 
-    // Make sure this isn't already handled by the base `->` path.
-    // The PicoUML arrows are `=>` and `~>` — never appear as vanilla PlantUML.
     // Validate rough arrow-line shape: `A => B` or `A => B : msg`
     let from = before.trim();
-    if from.is_empty() {
+    if from.is_empty() || !is_endpoint(from) {
         return None;
     }
 
-    let (to, label) = if let Some((to_part, msg)) = after.split_once(':') {
-        (to_part.trim(), Some(msg.trim()))
-    } else {
-        (after.trim(), None)
-    };
+    let (to, label) = split_label(after);
 
-    if to.is_empty() {
+    if to.is_empty() || !is_endpoint(to) {
         return None;
     }
 
@@ -188,20 +344,16 @@ fn adapt_picouml_reverse_arrow(
     plantuml_arrow: &str,
     stereotype: &str,
 ) -> Option<String> {
-    let arrow_idx = line.find(pico_arrow)?;
+    let arrow_idx = find_arrow_before_label(line, pico_arrow)?;
     let before = &line[..arrow_idx];
     let after = &line[arrow_idx + pico_arrow.len()..];
     let to = before.trim();
-    if to.is_empty() {
+    if to.is_empty() || !is_endpoint(to) {
         return None;
     }
 
-    let (from, label) = if let Some((from_part, msg)) = after.split_once(':') {
-        (from_part.trim(), Some(msg.trim()))
-    } else {
-        (after.trim(), None)
-    };
-    if from.is_empty() {
+    let (from, label) = split_label(after);
+    if from.is_empty() || !is_endpoint(from) {
         return None;
     }
 
@@ -320,3 +472,6 @@ fn matches_prefixed_uml_marker(line: &str, marker: &str) -> bool {
     let rest = &line[marker_len..];
     rest.is_empty() || rest.starts_with(char::is_whitespace)
 }
+
+#[cfg(test)]
+mod arrow_label_tests;

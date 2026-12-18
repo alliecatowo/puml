@@ -1,14 +1,14 @@
-<footer class="site-footer">
+<footer class="site-footer" aria-label="Site footer">
   <div class="container inner">
-    <div>&copy; {{ config.extra.year }} puml &mdash; MIT licensed &mdash; <a href="{{ config.extra.github_repo }}">source on GitHub</a></div>
-    <div>
+    <div>&copy; {{ config.extra.year }} puml &mdash; MIT licensed &mdash; <a href="{{ config.extra.github_repo }}" rel="noopener noreferrer">source on GitHub</a></div>
+    <nav aria-label="Footer navigation">
       <a href="{{ get_url(path='/guide/', trailing_slash=true) }}">Guide</a>
-      &middot;
+      <span aria-hidden="true">&middot;</span>
       <a href="{{ get_url(path='/gallery/', trailing_slash=true) }}">Gallery</a>
-      &middot;
+      <span aria-hidden="true">&middot;</span>
       <a href="{{ get_url(path='/editor/', trailing_slash=true) }}">Editor</a>
-      &middot;
+      <span aria-hidden="true">&middot;</span>
       <a href="{{ get_url(path='/developer/', trailing_slash=true) }}">Developer</a>
-    </div>
+    </nav>
   </div>
 </footer>
