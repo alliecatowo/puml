@@ -137,6 +137,7 @@ def is_site_path(path: str) -> bool:
 
 def classify(paths: list[str]) -> dict[str, bool]:
     run_full_gate = False
+    run_vscode = False
     docs_examples_changed = False
     run_docs_examples_drift = False
     run_artifact_regen = False
@@ -177,8 +178,15 @@ def classify(paths: list[str]) -> dict[str, bool]:
             run_diff_oracle_smoke = True
             handled = True
 
+        if path.startswith("extensions/vscode/"):
+            run_vscode = True
+            continue
+
+        if path in {"scripts/ci-classify-changes.py", ".github/workflows/pr-gate.yml",
+                    "src/api/lsp.rs", "src/bin/puml-lsp.rs"} or path.startswith("src/bin/lsp_adapter/"):
+            run_vscode = True
+
         if path.startswith("docs/examples/"):
-            run_full_gate = False
             docs_examples_changed = True
             run_site_smoke = True
             handled = True
@@ -216,6 +224,7 @@ def classify(paths: list[str]) -> dict[str, bool]:
             run_full_gate = True
 
     if not paths:
+        run_vscode = True
         run_full_gate = True
         run_docs_examples_drift = True
         run_artifact_regen = True
@@ -227,6 +236,7 @@ def classify(paths: list[str]) -> dict[str, bool]:
 
     return {
         "run_full_gate": run_full_gate,
+        "run_vscode": run_vscode,
         "docs_examples_changed": docs_examples_changed,
         "run_docs_examples_drift": run_docs_examples_drift,
         "run_artifact_regen": run_artifact_regen,

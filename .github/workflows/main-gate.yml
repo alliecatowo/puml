@@ -34,6 +34,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Some hosted images start with over 80 GiB free. Removing
+          # preinstalled tools there adds minutes before compilation.
+          available_kib=$(df -k --output=avail / | tail -1)
+          if (( available_kib >= 64 * 1024 * 1024 )); then
+            echo "Skipping disk cleanup with $available_kib KiB free."
+            exit 0
+          fi
           echo "Disk before reclaim:"
           df -h /
           # Remove pre-installed software we don't use on Rust+Python CI.

@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      run_vscode: ${{ steps.changes.outputs.run_vscode }}
       run_full_gate: ${{ steps.changes.outputs.run_full_gate }}
       run_wasm_check: ${{ steps.changes.outputs.run_wasm_check }}
       run_site_smoke: ${{ steps.changes.outputs.run_site_smoke }}
@@ -53,9 +54,41 @@ jobs:
             --github-output "${GITHUB_OUTPUT}" | tee "${RUNNER_TEMP}/ci-classification.txt"
           sed 's/^/  - /' "${CHANGED_FILES}"
 
-      - name: Fast path for docs-only changes
+      - name: Report skipped Rust checks
         if: steps.changes.outputs.run_full_gate != 'true'
-        run: echo "Docs-only change; skipping Rust/coverage/wasm/visual gates."
+        run: echo "No full Rust suite required. Extension, site and WASM checks are selected separately."
+
+  vscode:
+    name: VS Code extension
+    needs: changes
+    if: needs.changes.outputs.run_vscode == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: extensions/vscode/package-lock.json
+      - name: Compile and test the extension
+        working-directory: extensions/vscode
+        run: |
+          npm ci --ignore-scripts
+          npm run smoke
+          npm test
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: vscode-debug
+      - name: Test activation and restart against this revision
+        run: |
+          cargo build --locked --bin puml --bin puml-lsp
+          export PATH="$PWD/target/debug:$PATH"
+          cd extensions/vscode
+          xvfb-run -a npm run test:electron
 
   # Lint: fmt + clippy + structural guardrails + docs-examples drift.
   # One job, one cache-restore. docs drift is a single Python call.
@@ -71,6 +104,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Some hosted images start with over 80 GiB free. Removing
+          # preinstalled tools there adds minutes before compilation.
+          available_kib=$(df -k --output=avail / | tail -1)
+          if (( available_kib >= 64 * 1024 * 1024 )); then
+            echo "Skipping disk cleanup with $available_kib KiB free."
+            exit 0
+          fi
           echo "Disk before reclaim:"
           df -h /
           # Remove pre-installed software we don't use on Rust+Python CI.
@@ -128,6 +168,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Some hosted images start with over 80 GiB free. Removing
+          # preinstalled tools there adds minutes before compilation.
+          available_kib=$(df -k --output=avail / | tail -1)
+          if (( available_kib >= 64 * 1024 * 1024 )); then
+            echo "Skipping disk cleanup with $available_kib KiB free."
+            exit 0
+          fi
           echo "Disk before reclaim:"
           df -h /
           # Remove pre-installed software we don't use on Rust+Python CI.
@@ -175,14 +222,14 @@ jobs:
           COVERAGE_IGNORE_REGEX='src/(main|bin/puml-lsp|lib|parser|preproc|normalize|render|specialized)\.rs|src/(frontend|normalize|parser|render|specialized)/.*\.rs'
           ACTOR="${{ github.actor }}"
           if [[ "${ACTOR}" == "dependabot[bot]" || "${ACTOR}" == "renovate[bot]" ]]; then
-            FAIL_UNDER_FLAG=""
+            FAIL_UNDER_FLAG=()
           else
-            FAIL_UNDER_FLAG="--fail-under-lines 90"
+            FAIL_UNDER_FLAG=(--fail-under-lines 90)
           fi
           cargo llvm-cov nextest \
             --profile ci \
             --all-features --package puml \
-            ${FAIL_UNDER_FLAG} \
+            "${FAIL_UNDER_FLAG[@]}" \
             --ignore-filename-regex "${COVERAGE_IGNORE_REGEX}"
       - name: doc test gate
         run: cargo test --doc
@@ -309,7 +356,7 @@ jobs:
   # Branch protection requires this exact check name — do not rename without updating the rule.
   required_check:
     name: fmt-clippy-test-coverage-quick
-    needs: [changes, lint, test, binary_size, wasm, site_smoke]
+    needs: [changes, vscode, lint, test, binary_size, wasm, site_smoke]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -319,6 +366,8 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUN_VSCODE: ${{ needs.changes.outputs.run_vscode }}
+      VSCODE_RESULT: ${{ needs.vscode.result }}
       RUN_FULL_GATE: ${{ needs.changes.outputs.run_full_gate }}
       RUN_WASM_CHECK: ${{ needs.changes.outputs.run_wasm_check }}
       RUN_SITE_SMOKE: ${{ needs.changes.outputs.run_site_smoke }}
@@ -341,6 +390,7 @@ jobs:
             [[ "${result}" == "success" ]] || failures+=("${label}: got ${result}")
           }
           require_success "changes" "${CHANGES_RESULT}"
+          [[ "${RUN_VSCODE}" == "true" ]] && require_success "VS Code extension" "${VSCODE_RESULT}"
           if [[ "${RUN_FULL_GATE}" == "true" ]]; then
             require_success "lint" "${LINT_RESULT}"
             require_success "test" "${TEST_RESULT}"

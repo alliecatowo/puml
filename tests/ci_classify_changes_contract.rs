@@ -181,3 +181,45 @@ fn empty_change_sets_take_the_conservative_path() {
         ],
     );
 }
+
+#[test]
+fn mixed_changes_retain_all_selected_checks_in_either_order() {
+    let mut paths = [
+        "Cargo.toml",
+        "docs/examples/a.puml",
+        "extensions/vscode/package.json",
+    ];
+    let forwards = classify(&paths);
+    paths.reverse();
+    assert_eq!(forwards, classify(&paths));
+    assert_output_contains(
+        &forwards,
+        &[
+            "run_full_gate=true",
+            "run_vscode=true",
+            "docs_examples_changed=true",
+            "run_site_smoke=true",
+        ],
+    );
+}
+
+#[test]
+fn extension_jobs_follow_the_extension_and_its_server() {
+    let output = classify(&["extensions/vscode/src/extension.ts"]);
+    assert_output_contains(&output, &["run_vscode=true", "run_full_gate=false"]);
+    for paths in [
+        vec![],
+        vec!["src/bin/lsp_adapter/render.rs"],
+        vec!["src/api/lsp.rs"],
+        vec![".github/workflows/pr-gate.yml"],
+    ] {
+        assert_output_contains(
+            &classify(&paths),
+            &["run_vscode=true", "run_full_gate=true"],
+        );
+    }
+    assert_output_contains(
+        &classify(&["src/render/mod.rs"]),
+        &["run_vscode=false", "run_full_gate=true"],
+    );
+}
