@@ -30,7 +30,7 @@ jobs:
       run_wasm_site_smoke: ${{ steps.changes.outputs.run_wasm_site_smoke }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Free disk space on runner
         shell: bash
         run: |
@@ -88,10 +88,10 @@ jobs:
           docker image prune -af 2>/dev/null || true
           echo "Disk after reclaim:"
           df -h /
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: pr-gate-ubuntu-stable
           cache-on-failure: true
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Free disk space on runner
         shell: bash
         run: |
@@ -153,16 +153,20 @@ jobs:
             echo "::error::Less than 5 GiB available — aborting before SIGBUS"
             exit 2
           fi
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Dedicated key: instrumented artifacts must not evict stable build cache.
           shared-key: pr-gate-ubuntu-coverage
           cache-on-failure: true
-      - uses: taiki-e/install-action@nextest
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@c6be25d576b61102b3af9c1f35a7f2b3a55b5e3a # v2
+        with:
+          tool: nextest
+      - uses: taiki-e/install-action@c6be25d576b61102b3af9c1f35a7f2b3a55b5e3a # v2
+        with:
+          tool: cargo-llvm-cov
       - name: test + coverage gate
         # Skip the coverage threshold check for bot dependency updaters; their PRs
         # don't change logic and tend to fluctuate coverage by accidental amounts.
@@ -202,14 +206,16 @@ jobs:
     env:
       BINARY_LIMIT_BYTES: "16000000"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the timing gate builds an exact pinned reference
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: pr-gate-ubuntu-stable
           cache-on-failure: true
       - name: Build release binary
-        run: cargo build --release -p puml --locked --bin puml
+        run: ./scripts/bench.sh --build-only
       - name: Binary size + perf gate
         shell: bash
         run: |
@@ -221,7 +227,15 @@ jobs:
           if (( BYTES > BINARY_LIMIT_BYTES )); then
             echo "ERROR: Binary size ${BYTES}B exceeds limit ${BINARY_LIMIT_BYTES}B" >&2; exit 1
           fi
-          ./scripts/bench.sh --skip-build --enforce-gates
+          ./scripts/bench.sh --skip-build --enforce-gates --output-dir "$RUNNER_TEMP/benchmarks"
+      - name: Upload paired CLI measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-benchmarks-${{ github.sha }}
+          retention-days: 14
+          path: ${{ runner.temp }}/benchmarks/latest*
+          if-no-files-found: warn
 
   wasm:
     name: wasm
@@ -230,11 +244,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: pr-gate-ubuntu-stable
           cache-on-failure: true
@@ -248,15 +262,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '20'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         if: needs.changes.outputs.run_wasm_site_smoke == 'true'
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: needs.changes.outputs.run_wasm_site_smoke == 'true'
         with:
           shared-key: pr-gate-ubuntu-stable

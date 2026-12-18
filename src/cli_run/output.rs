@@ -75,6 +75,19 @@ pub(super) fn write_markdown_output_files(
 }
 
 pub(super) fn write_output_files(base: &Path, payloads: &[Vec<u8>]) -> Result<(), (u8, String)> {
+    // `-o -` means stdout, not a file literally named `-`.
+    if base == Path::new("-") {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        for payload in payloads {
+            stdout
+                .write_all(payload)
+                .map_err(|e| (EXIT_IO, format!("failed to write stdout: {e}")))?;
+        }
+        return stdout
+            .flush()
+            .map_err(|e| (EXIT_IO, format!("failed to write stdout: {e}")));
+    }
     if payloads.len() == 1 {
         return write_files_transactionally(vec![(base.to_path_buf(), payloads[0].clone())]);
     }
@@ -132,6 +145,45 @@ pub(super) fn write_files_transactionally(
                     target.display()
                 ),
             ));
+        }
+        if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
+            match fs::metadata(dir) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': output path parent '{}' is not a directory",
+                            target.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': output directory '{}' does not exist; create it first (for example: mkdir -p '{}')",
+                            target.display(),
+                            dir.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    cleanup_staged_artifacts(&staged_writes);
+                    return Err((
+                        EXIT_IO,
+                        format!(
+                            "failed to write '{}': cannot access output directory '{}': {e}",
+                            target.display(),
+                            dir.display()
+                        ),
+                    ));
+                }
+            }
         }
         let staged = staging_path_for(&target, "stage", pid, idx);
         fs::write(&staged, contents).map_err(|e| {

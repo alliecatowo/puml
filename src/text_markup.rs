@@ -49,6 +49,34 @@ pub(crate) fn escape_svg_text(input: &str) -> String {
     escape_svg_text_with_decoded(&decode_unicode_escapes(input))
 }
 
+/// Return `Some(url)` only when `url` is safe to emit as a hyperlink target:
+/// `http`, `https`, `mailto`, a `#fragment`, or a scheme-less relative
+/// reference. Everything else (`javascript:`, `data:`, `vbscript:`, `file:`,
+/// ...) yields `None`. ASCII whitespace/control characters are ignored when
+/// detecting the scheme because browsers strip them (`java\tscript:`).
+pub(crate) fn sanitize_href(url: &str) -> Option<&str> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| !c.is_ascii_control() && !c.is_whitespace())
+        .collect();
+    let scheme_end = compact.find([':', '/', '?', '#']);
+    match scheme_end {
+        Some(i) if compact.as_bytes()[i] == b':' => {
+            let scheme = compact[..i].to_ascii_lowercase();
+            if matches!(scheme.as_str(), "http" | "https" | "mailto") {
+                Some(trimmed)
+            } else {
+                None
+            }
+        }
+        _ => Some(trimmed),
+    }
+}
+
 pub(crate) fn escape_svg_attr(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -97,7 +125,16 @@ fn decode_numeric_character_reference(s: &str) -> Option<(char, usize)> {
 
     let value = u32::from_str_radix(digits, radix).ok()?;
     let decoded = char::from_u32(value)?;
+    // Only XML 1.0 `Char` code points: others (NUL, other C0 controls, U+FFFE/FFFF)
+    // would make the whole SVG unparseable, so leave the reference as literal text.
+    if !is_xml_char(decoded) {
+        return None;
+    }
     Some((decoded, close + 1))
+}
+
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
 }
 
 fn decode_codepoint_tag(s: &str) -> Option<(char, usize)> {
@@ -116,6 +153,11 @@ fn decode_codepoint_tag(s: &str) -> Option<(char, usize)> {
 
     let value = u32::from_str_radix(digits, 16).ok()?;
     let decoded = char::from_u32(value)?;
+    // Only XML 1.0 `Char` code points: others (NUL, other C0 controls, U+FFFE/FFFF)
+    // would make the whole SVG unparseable, so leave the reference as literal text.
+    if !is_xml_char(decoded) {
+        return None;
+    }
     Some((decoded, close + 1))
 }
 

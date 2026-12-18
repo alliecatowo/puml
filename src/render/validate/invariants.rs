@@ -1,6 +1,6 @@
 use super::geometry::{
-    extract_marker_zones, extract_package_frames, extract_relation_segments, segment_crosses_rect,
-    PackageFrame, Segment,
+    extract_marker_zones, extract_node_bboxes, extract_package_frames, extract_relation_segments,
+    segment_crosses_rect, PackageFrame, Segment,
 };
 use super::svg_hooks::{
     extract_text_elements, parse_viewbox, sync_svg_dimensions, TextAnchor, CHAR_WIDTH_PX,
@@ -52,7 +52,7 @@ pub fn check_labels_inside_viewbox(svg: &mut String, mode: AutoCorrect) -> Vec<I
                 corrected: matches!(mode, AutoCorrect::Apply),
                 message: format!(
                     "[INV-2] label {:?} overflows viewBox by {}px",
-                    &text.snippet[..text.snippet.len().min(20)],
+                    text.snippet.chars().take(20).collect::<String>(),
                     overflow_px
                 ),
             });
@@ -116,6 +116,11 @@ pub fn check_label_edge_clearance(svg: &mut String, mode: AutoCorrect) -> Vec<In
     } else {
         Vec::new()
     };
+    let node_bboxes = if matches!(mode, AutoCorrect::Apply) {
+        extract_node_bboxes(svg)
+    } else {
+        Vec::new()
+    };
     let mut violations = Vec::new();
     let mut inserts: Vec<(usize, String)> = Vec::new(); // (char-pos-in-svg, rect-svg)
                                                         // #1479/#1481: Track which text positions already have a bg rect queued so
@@ -156,7 +161,7 @@ pub fn check_label_edge_clearance(svg: &mut String, mode: AutoCorrect) -> Vec<In
                         corrected: matches!(mode, AutoCorrect::Apply),
                         message: format!(
                             "[INV-3] label {:?} has only {clearance}px clearance from edge stroke (min {}px)",
-                            &text.snippet[..text.snippet.len().min(20)],
+                            text.snippet.chars().take(20).collect::<String>(),
                             MIN_LABEL_CLEARANCE_PX
                         ),
                     });
@@ -166,6 +171,22 @@ pub fn check_label_edge_clearance(svg: &mut String, mode: AutoCorrect) -> Vec<In
                         // multiple edge relations violate the same label (#1479/#1481).
                         if bg_rect_queued_for.contains(&(text.x, text.y)) {
                             break; // already queued for this text element
+                        }
+
+                        // Skip bg rect if the text sits inside a node box (not
+                        // an explicitly marked edge label). Class titles,
+                        // stereotypes, badge letters, and members live inside
+                        // node rectangles and must NOT receive white
+                        // `uml-edge-label-bg` overlays.
+                        let label_in_node = !text.is_edge_label
+                            && node_bboxes.iter().any(|node| {
+                                text.x >= node.x
+                                    && text.x <= node.x + node.w
+                                    && text.y >= node.y
+                                    && text.y <= node.y + node.h
+                            });
+                        if label_in_node {
+                            break;
                         }
 
                         // Skip bg rect if the label text itself sits inside a

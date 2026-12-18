@@ -5,12 +5,12 @@
 [![main gate](https://github.com/alliecatowo/puml/actions/workflows/main-gate.yml/badge.svg)](https://github.com/alliecatowo/puml/actions/workflows/main-gate.yml)
 [![PR gate](https://github.com/alliecatowo/puml/actions/workflows/pr-gate.yml/badge.svg)](https://github.com/alliecatowo/puml/actions/workflows/pr-gate.yml)
 [![docs site](https://github.com/alliecatowo/puml/actions/workflows/pages.yml/badge.svg)](https://github.com/alliecatowo/puml/actions/workflows/pages.yml)
-[![version](https://img.shields.io/badge/version-0.1.0-0ea5e9)](Cargo.toml)
+[![release](https://img.shields.io/github/v/release/alliecatowo/puml?color=0ea5e9)](https://github.com/alliecatowo/puml/releases/latest)
 [![license: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 [![docs](https://img.shields.io/badge/docs-alliecatowo.github.io%2Fpuml-16a34a)](https://alliecatowo.github.io/puml/)
 
 **puml** is a fast, offline-first PlantUML-compatible diagram renderer written in Rust.
-Give it a `.puml` file and get a pixel-perfect SVG, PNG, or PDF out — no Java, no Node,
+Give it a `.puml` file and get a PlantUML-compatible SVG, PNG, or PDF out — no Java, no Node,
 no network. It ships as a single static binary, a WebAssembly module for in-browser
 editing, and a Language Server (LSP) for editor integration across 25+ diagram families.
 
@@ -83,8 +83,8 @@ upstream is family-agnostic AST.
 ## Quick start
 
 ```bash
-# 1. Install (see all install options below)
-cargo install puml --bin puml
+# 1. Install (Linux/macOS; or `brew install alliecatowo/tap/puml`; more options below)
+curl -fsSL https://raw.githubusercontent.com/alliecatowo/puml/main/scripts/install.sh | sh
 
 # 2. Write a diagram
 cat > hello.puml <<'EOF'
@@ -105,87 +105,47 @@ Open `hello.svg` in any browser or SVG viewer. Done.
 ---
 
 <details>
-<summary><b>Install options (curl installer, Cargo, binary, Homebrew, npm, Docker)</b></summary>
+<summary><b>Install options</b></summary>
 
-### curl installer — fastest no-Rust path (Linux &amp; macOS)
+### Installer script (Linux and macOS)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/alliecatowo/puml/main/scripts/install.sh | sh
 ```
 
-The installer:
-- Auto-detects your platform (Linux x86-64/arm64, macOS Apple Silicon/Intel)
-- Downloads the signed release tarball over HTTPS
-- Verifies the SHA-256 checksum against the release's `SHA256SUMS` file
-- Verifies the [cosign](https://docs.sigstore.dev/cosign/installation/) keyless signature when `cosign` is on your `PATH`
-- Installs to `/usr/local/bin/puml` (or `~/.local/bin/puml` when `/usr/local/bin` is not writable)
-- Runs `puml --version` as a self-test
+Downloads the latest [GitHub release](https://github.com/alliecatowo/puml/releases/latest),
+verifies its SHA-256 (and cosign signature when cosign is installed) and installs `puml`.
 
-**The installer never executes the downloaded binary during the install step.**
-
-Options:
-
-```bash
-# Install a specific version
-curl -fsSL .../install.sh | sh -s -- --version v0.2.1
-
-# Install to a custom prefix
-curl -fsSL .../install.sh | sh -s -- --prefix ~/.local
-
-# Preview what would happen (no download, no install)
-curl -fsSL .../install.sh | sh -s -- --dry-run
-
-# Skip cosign (SHA-256 is always checked)
-curl -fsSL .../install.sh | sh -s -- --no-verify-sig
-```
-
-See the [install guide](docs/install.md) for manual download steps and checksum
-verification instructions.
-
-### Pre-built binary — manual download
-
-Download the latest release for your platform from the
-[Releases page](https://github.com/alliecatowo/puml/releases):
-
-| Platform | Archive | LSP Archive |
-|---|---|---|
-| Linux x86-64 | `puml-x86_64-unknown-linux-musl.tar.gz` | `puml-lsp-x86_64-unknown-linux-musl.tar.gz` |
-| Linux arm64 | `puml-aarch64-unknown-linux-musl.tar.gz` | `puml-lsp-aarch64-unknown-linux-musl.tar.gz` |
-| macOS (Apple Silicon) | `puml-aarch64-apple-darwin.tar.gz` | `puml-lsp-aarch64-apple-darwin.tar.gz` |
-| macOS (Intel) | `puml-x86_64-apple-darwin.tar.gz` | `puml-lsp-x86_64-apple-darwin.tar.gz` |
-| Windows x86-64 | `puml-x86_64-pc-windows-msvc.zip` | `puml-lsp-x86_64-pc-windows-msvc.zip` |
-
-Each release also includes a `SHA256SUMS` file and per-archive `.cosign.bundle` files
-for supply-chain verification.
-
-Extract and place the `puml` binary on your `$PATH`.
-
-### Homebrew (macOS / Linux)
+### Homebrew (macOS and Linux)
 
 ```bash
 brew install alliecatowo/tap/puml
 ```
 
-### npm / npx — Node users
+### Pre-built binaries
 
-```bash
-npx puml-cli hello.puml          # one-off, no install needed
-npm install -g puml-cli          # global install
-```
+Linux, macOS and Windows archives (CLI and `puml-lsp`) are on the
+[Releases page](https://github.com/alliecatowo/puml/releases/latest).
 
-### Docker
+### VS Code
 
-```bash
-docker run --rm -v "$PWD":/work ghcr.io/alliecatowo/puml:latest hello.puml
-```
+Install **puml** (`alliecatowo.puml-vscode`) from [Open VSX](https://open-vsx.org/extension/alliecatowo/puml-vscode)
+in VSCodium, Cursor or any Open VSX editor. For Microsoft VS Code, build it from
+[`extensions/vscode`](extensions/vscode) (`npm ci && npm run build && npx @vscode/vsce package`)
+and install the `.vsix`.
+It needs the `puml` binary on your `PATH`.
 
-### Cargo — Rust toolchain
+### Cargo (crates.io)
+
+Requires Rust 1.88 or newer:
 
 ```bash
 cargo install puml --bin puml
+# optional: the language server
+cargo install puml --bin puml-lsp
 ```
 
-### Build from source
+### Build from a checkout
 
 ```bash
 git clone https://github.com/alliecatowo/puml.git
@@ -194,8 +154,10 @@ cargo build --release
 ./target/release/puml hello.puml
 ```
 
-See the full [install guide](docs/install.md) for proxy settings, checksum verification,
-and platform-specific notes.
+### Not available yet
+
+npm and a container image are not published. See the
+[install guide](docs/install.md) for details.
 
 </details>
 
@@ -329,7 +291,7 @@ tracked separately.)*
 `puml` is PlantUML-compatible — not a claim of complete 1:1 parity. Many diagram
 families render well today; some advanced features are partial and tracked openly.
 
-Run `puml --check` on your files and compare output when pixel-perfect parity matters.
+Run `puml --check` on your files and compare output when exact parity matters.
 Current compatibility work is tracked through focused GitHub issues, executable
 fixtures, and the roadmap in [`docs/parity-roadmap.md`](docs/parity-roadmap.md).
 
@@ -340,7 +302,7 @@ fixtures, and the roadmap in [`docs/parity-roadmap.md`](docs/parity-roadmap.md).
 <details>
 <summary><b>Project status and roadmap</b></summary>
 
-`puml` is at v0.1.0 — young, ambitious, and developed with significant AI assistance.
+`puml` is pre-1.0 — young, ambitious, and developed with significant AI assistance.
 Baseline rendering across all major diagram families landed in the parity blitz
 (May 2025); advanced feature depth is an ongoing effort.
 

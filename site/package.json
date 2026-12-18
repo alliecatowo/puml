@@ -1,0 +1,11 @@
+{
+  "name": "puml-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:studio": "node scripts/smoke-editor-layout.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}

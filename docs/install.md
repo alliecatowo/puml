@@ -4,8 +4,11 @@
 point: it reads `.puml`, `.plantuml`, `.picouml`, Markdown fences, or stdin, then emits
 SVG by default with optional PNG, JPG, WebP, PDF, HTML, and text outputs.
 
-The current package version is `0.1.0` and the crate requires Rust `1.88` or newer when
+The latest release is [the newest release](https://github.com/alliecatowo/puml/releases/latest) and the crate requires Rust `1.88` or newer when
 you build from source.
+
+> **Status:** GitHub releases, the curl installer, Homebrew and crates.io
+> (`cargo install puml --bin puml`) work. npm and container images are not published yet.
 
 ---
 
@@ -122,11 +125,16 @@ cargo install puml --bin puml --force
 | Cargo release | You want the published CLI and already have Rust | `cargo install puml --bin puml` |
 | GitHub HEAD | You need an unreleased fix from `main` | `cargo install --git https://github.com/alliecatowo/puml --bin puml` |
 | Source checkout | You are developing or auditing the project | `cargo build --release --bin puml` |
+| Homebrew | macOS or Linux with Homebrew; available now | `brew install alliecatowo/tap/puml` |
 | GitHub release asset | You do not want to compile and prefer manual steps | Download from GitHub Releases |
 | WASM crate | You are embedding rendering in the browser/site build | Build `crates/puml-wasm` from this repo |
+| VS Code / VSCodium extension | You want preview, lint and export in the editor | Install `alliecatowo.puml-vscode` from [Open VSX](https://open-vsx.org/extension/alliecatowo/puml-vscode) |
 
-There is not currently a supported Homebrew tap, Docker image, npm CLI package, or VS
-Code Marketplace package documented as a stable install path in this repository.
+The Homebrew formula lives in [alliecatowo/homebrew-tap](https://github.com/alliecatowo/homebrew-tap)
+and is pushed there by the release workflow (`update-homebrew` job) after each stable tag,
+so `brew install alliecatowo/tap/puml` tracks each release. The VS Code extension is
+published to [Open VSX](https://open-vsx.org/extension/alliecatowo/puml-vscode). There is not
+currently a supported Docker image, npm CLI package, or Microsoft VS Code Marketplace listing.
 
 ---
 
@@ -306,7 +314,7 @@ npm run package
 code --install-extension puml-*.vsix
 ```
 
-Marketplace publishing is not documented as a stable install channel yet.
+The extension is also published to [Open VSX](https://open-vsx.org/extension/alliecatowo/puml-vscode). The Microsoft VS Code Marketplace listing is not live yet.
 
 ---
 

@@ -16,7 +16,7 @@ permissions:
 jobs:
   full-gate:
     name: full-gate-and-benchmark-publication
-    runs-on: ubuntu-latest-4-cores
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
@@ -26,7 +26,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the timing gate builds an exact pinned reference
 
       - name: Free disk space on runner
         shell: bash
@@ -51,21 +53,25 @@ jobs:
           df -h /
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt, clippy, llvm-tools-preview
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: main-gate-ubuntu-stable
           cache-on-failure: true
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
+        uses: taiki-e/install-action@c6be25d576b61102b3af9c1f35a7f2b3a55b5e3a # v2
+        with:
+          tool: cargo-llvm-cov
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@c6be25d576b61102b3af9c1f35a7f2b3a55b5e3a # v2
+        with:
+          tool: nextest
 
       - name: Disk sanity before heavy compile
         run: |
@@ -77,6 +83,8 @@ jobs:
           fi
 
       - name: Full gate
+        env:
+          PUML_BENCH_OUTPUT_DIR: ${{ runner.temp }}/benchmarks
         run: ./scripts/check-all.sh
 
       - name: wasm check
@@ -104,7 +112,15 @@ jobs:
           fi
 
       - name: docs examples drift gate
-        run: python3 ./scripts/render_check.py --quiet --fail-on-doc-drift --output docs/benchmarks/render_check_latest.json
+        run: python3 ./scripts/render_check.py --quiet --fail-on-doc-drift --output "$RUNNER_TEMP/benchmarks/render_check_latest.json"
+
+      - name: Include historical data with this run’s measurements
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/benchmarks/latest_reference.json" ]]; then
+            cp docs/benchmarks/baseline_{full,quick}.json "$RUNNER_TEMP/benchmarks/"
+          fi
 
       - name: Upload benchmark artifacts
         if: always()
@@ -114,14 +130,15 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           path: |
-            docs/benchmarks/latest.md
-            docs/benchmarks/latest.csv
-            docs/benchmarks/latest.json
-            docs/benchmarks/latest_trend.md
-            docs/benchmarks/latest_trend.json
-            docs/benchmarks/render_check_latest.json
-            docs/benchmarks/baseline_full.json
-            docs/benchmarks/baseline_quick.json
+            ${{ runner.temp }}/benchmarks/latest.md
+            ${{ runner.temp }}/benchmarks/latest.csv
+            ${{ runner.temp }}/benchmarks/latest.json
+            ${{ runner.temp }}/benchmarks/latest_reference.json
+            ${{ runner.temp }}/benchmarks/latest_trend.md
+            ${{ runner.temp }}/benchmarks/latest_trend.json
+            ${{ runner.temp }}/benchmarks/render_check_latest.json
+            ${{ runner.temp }}/benchmarks/baseline_full.json
+            ${{ runner.temp }}/benchmarks/baseline_quick.json
 
       - name: Upload render check report (persistent)
         if: always()
@@ -131,6 +148,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
           path: |
-            docs/benchmarks/render_check_latest.json
-            docs/benchmarks/latest_trend.json
-            docs/benchmarks/latest_trend.md
+            ${{ runner.temp }}/benchmarks/render_check_latest.json
+            ${{ runner.temp }}/benchmarks/latest_trend.json
+            ${{ runner.temp }}/benchmarks/latest_trend.md

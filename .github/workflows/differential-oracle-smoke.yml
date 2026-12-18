@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Classify changed files
         id: changes
@@ -81,11 +81,11 @@ jobs:
 
       - name: Setup Rust toolchain
         if: steps.changes.outputs.run_diff_oracle_smoke == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
 
       - name: Cache Rust build artifacts
         if: steps.changes.outputs.run_diff_oracle_smoke == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: oracle-smoke-ubuntu-stable
           cache-on-failure: true

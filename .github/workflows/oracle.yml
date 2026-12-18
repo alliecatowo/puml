@@ -65,7 +65,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Classify changed files
         id: changes
@@ -127,7 +127,7 @@ jobs:
       # Not a runtime or build dependency of puml; CI-only for oracle comparison.
       - name: Setup JDK 17 (Temurin)
         if: steps.changes.outputs.run_oracle == 'true'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -136,7 +136,7 @@ jobs:
       - name: Cache PlantUML JAR
         if: steps.changes.outputs.run_oracle == 'true'
         id: cache-jar
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ env.PLANTUML_JAR }}
           key: plantuml-jar-${{ env.PLANTUML_VERSION }}
@@ -175,18 +175,20 @@ jobs:
 
       - name: Setup Rust toolchain
         if: steps.changes.outputs.run_oracle == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
 
       - name: Cache Rust build artifacts
         if: steps.changes.outputs.run_oracle == 'true'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: oracle-ubuntu-stable
           cache-on-failure: true
 
       - name: Install cargo-nextest
         if: steps.changes.outputs.run_oracle_smoke == 'true'
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@c6be25d576b61102b3af9c1f35a7f2b3a55b5e3a # v2
+        with:
+          tool: nextest
 
       - name: Build release binary
         if: steps.changes.outputs.run_oracle == 'true'

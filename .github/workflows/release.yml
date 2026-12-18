@@ -5,21 +5,36 @@ on:
     tags:
       - 'v*'
 
+# Least privilege by default; each job below grants only what it needs.
 permissions:
-  contents: write
-  id-token: write  # required for keyless cosign signing
+  contents: read
 
 jobs:
   create-release:
     name: Ensure GitHub release exists
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      # Fail before anything is built or published if the tag and the crate
+      # version disagree (a mistyped tag must not ship a mislabelled release).
+      - name: Verify tag matches Cargo.toml version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CARGO_VERSION="$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          if [ "${TAG_NAME#v}" != "$CARGO_VERSION" ]; then
+            echo "::error::Tag ${TAG_NAME} does not match Cargo.toml version ${CARGO_VERSION}"
+            exit 1
+          fi
 
       - name: Ensure release exists for tag
         id: release
@@ -29,7 +44,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+          # Releases are immutable once published, so assets must be attached
+          # while the release is a draft; publish-release flips it at the end.
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG_NAME}" >/dev/null 2>&1 || \
+             gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" -q ".[]|select(.tag_name==\"${TAG_NAME}\")|.id" | grep -q .; then
             echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -37,13 +55,17 @@ jobs:
           gh release create "$TAG_NAME" \
             --title "puml $TAG_NAME" \
             --notes "Automated release $TAG_NAME" \
-            --verify-tag
+            --verify-tag \
+            --draft
           echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
 
   build-and-publish:
     name: Build ${{ matrix.name }} binaries
     needs: create-release
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+      id-token: write  # keyless cosign signing
     strategy:
       fail-fast: false
       matrix:
@@ -84,7 +106,7 @@ jobs:
             os_family: unix
 
           - name: macos-x86_64
-            runner: macos-13
+            runner: macos-15-intel
             target: x86_64-apple-darwin
             cli_binary: puml
             lsp_binary: puml-lsp
@@ -108,10 +130,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
 
@@ -123,7 +145,7 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-${{ matrix.target }}-stable
           cache-on-failure: true
@@ -211,7 +233,7 @@ jobs:
 
       # ── Cosign keyless signing ──────────────────────────────────────────
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign archives with cosign (Unix)
         if: matrix.os_family == 'unix'
@@ -236,8 +258,9 @@ jobs:
       # ── Upload all assets to GitHub release ─────────────────────────────
       - name: Upload assets to GitHub release (Unix)
         if: matrix.os_family == 'unix'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
+          draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
           files: |
             dist/${{ matrix.archive_stem }}.tar.gz
@@ -250,8 +273,9 @@ jobs:
 
       - name: Upload assets to GitHub release (Windows)
         if: matrix.os_family == 'windows'
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
+          draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
           files: |
             dist/${{ matrix.archive_stem }}.zip
@@ -268,15 +292,24 @@ jobs:
     needs:
       - create-release
       - build-and-publish
+      - build-wasm
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download per-platform checksum files
-        uses: robinraju/release-downloader@v1
-        with:
-          tag: ${{ needs.create-release.outputs.tag_name }}
-          fileName: "checksums-*.sha256"
-          out-file-path: "checksums"
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download per-platform checksum files (draft release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p checksums
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            -q ".[]|select(.tag_name==\"${TAG_NAME}\")|.assets[]|select(.name|test(\"^checksums-.*[.]sha256$\"))|\"\\(.id) \\(.name)\"" |
+          while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${id}" > "checksums/${name}"
+          done
+          ls checksums
 
       - name: Merge into SHA256SUMS
         run: |
@@ -286,8 +319,9 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload merged SHA256SUMS
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
+          draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
           files: SHA256SUMS
         env:
@@ -297,20 +331,22 @@ jobs:
     name: Build and upload wasm artifact
     needs: create-release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: wasm32-unknown-unknown
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-wasm-ubuntu-stable
           cache-on-failure: true
@@ -327,7 +363,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$OUT_DIR"
-          wasm-pack build --release --target web --out-dir "$OUT_DIR/puml-wasm"
+          # The wasm entry point is the crates/puml-wasm workspace member (cdylib);
+          # the root package is not a cdylib. --out-dir is relative to that crate.
+          wasm-pack build --release --target web --out-dir "$PWD/$OUT_DIR/puml-wasm" crates/puml-wasm
           tar -czf "$OUT_DIR/puml-wasm-web-${RELEASE_TAG}.tar.gz" -C "$OUT_DIR" puml-wasm
           echo "artifact_path=$OUT_DIR/puml-wasm-web-${RELEASE_TAG}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "artifact_name=puml-wasm-web-${RELEASE_TAG}.tar.gz" >> "$GITHUB_OUTPUT"
@@ -343,8 +381,9 @@ jobs:
           cat checksums-wasm.sha256
 
       - name: Upload wasm artifact to GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
+          draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
           files: |
             ${{ steps.package_wasm.outputs.artifact_path }}
@@ -352,24 +391,45 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  publish-release:
+    name: Publish GitHub release
+    needs:
+      - create-release
+      - build-and-publish
+      - merge-checksums
+      - build-wasm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Undraft release (makes it immutable)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" -q ".[]|select(.tag_name==\"${TAG_NAME}\" and .draft)|.id" | head -1)"
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -F draft=false
+
   publish-to-cargo:
     name: Publish crate
     runs-on: ubuntu-latest
+    # crates.io trusted publishing is bound to this environment name.
+    environment: crates-io
     needs:
-      - build-and-publish
-      - build-wasm
-      - merge-checksums
+      - publish-release
     permissions:
       contents: read
+      id-token: write  # crates.io trusted publishing (OIDC); this job only
     if: github.ref_type == 'tag'
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
 
       - name: Verify version matches tag
         run: |
@@ -391,13 +451,207 @@ jobs:
             exit 1
           fi
 
+      # Trusted publishing: exchange the job's OIDC token for a short-lived
+      # crates.io token (revoked automatically when the job ends).
+      - name: Authenticate to crates.io (OIDC)
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
+        run: cargo publish --locked
+
+  # ── Homebrew formula in alliecatowo/homebrew-tap ────────────────────────
+  # Renders Formula/puml.rb from the release's SHA256SUMS and pushes it to the
+  # shared tap over SSH with a write deploy key (secret HOMEBREW_TAP_DEPLOY_KEY,
+  # no PAT). Skipped for pre-release tags. Nothing depends on this job.
+  update-homebrew:
+    name: Update Homebrew formula
+    needs:
+      - create-release
+      - publish-release
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    permissions:
+      contents: read
+    steps:
+      - name: Download SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
         run: |
           set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "Missing CARGO_REGISTRY_TOKEN secret."
+          gh release download "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+
+      - name: Render and push Formula/puml.rb
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_DEPLOY_KEY:-}" ]; then
+            echo "::error::HOMEBREW_TAP_DEPLOY_KEY secret is not set; cannot update the tap"
             exit 1
           fi
-          cargo publish --locked --token "$CARGO_REGISTRY_TOKEN"
+          VERSION="${TAG_NAME#v}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}"
+          sha() {
+            local s
+            s="$(awk -v f="puml-$1.tar.gz" '$2 == f {print $1}' SHA256SUMS)"
+            if [ -z "$s" ]; then echo "::error::no checksum for puml-$1.tar.gz" >&2; exit 1; fi
+            echo "$s"
+          }
+          MAC_ARM_SHA="$(sha aarch64-apple-darwin)"
+          MAC_X86_SHA="$(sha x86_64-apple-darwin)"
+          LINUX_ARM_SHA="$(sha aarch64-unknown-linux-musl)"
+          LINUX_X86_SHA="$(sha x86_64-unknown-linux-musl)"
+
+          cat > puml.rb <<EOF
+          # Homebrew formula for puml. Generated by the update-homebrew job in
+          # alliecatowo/puml (.github/workflows/release.yml) on each stable release. Do not edit by hand.
+          class Puml < Formula
+            desc "Fast, no-Java PlantUML-compatible diagram renderer"
+            homepage "https://github.com/alliecatowo/puml"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "${base}/puml-aarch64-apple-darwin.tar.gz"
+                sha256 "${MAC_ARM_SHA}"
+              end
+              on_intel do
+                url "${base}/puml-x86_64-apple-darwin.tar.gz"
+                sha256 "${MAC_X86_SHA}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "${base}/puml-aarch64-unknown-linux-musl.tar.gz"
+                sha256 "${LINUX_ARM_SHA}"
+              end
+              on_intel do
+                url "${base}/puml-x86_64-unknown-linux-musl.tar.gz"
+                sha256 "${LINUX_X86_SHA}"
+              end
+            end
+
+            def install
+              bin.install "puml"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/puml --version")
+            end
+          end
+          EOF
+
+          install -d -m 700 ~/.ssh
+          keyfile="$(mktemp)"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$keyfile"
+          chmod 600 "$keyfile"
+          ssh-keyscan -t ed25519,rsa github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $keyfile -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          git clone --depth 1 git@github.com:alliecatowo/homebrew-tap.git tap
+          mkdir -p tap/Formula
+          cp puml.rb tap/Formula/puml.rb
+          cd tap
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Tap already up to date; nothing to push."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/puml.rb
+          git commit -m "puml ${VERSION}"
+          git push origin HEAD:main
+
+  # VS Code extension (extensions/vscode). Ships with each puml release on the
+  # same `v*` tag; the extension needs the released `puml` CLI binary.
+  # Pre-release tags (containing '-') are skipped.
+  package-vscode:
+    name: Package VS Code extension
+    needs:
+      - build-and-publish
+      - publish-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Package vsix (version taken from the tag)
+        working-directory: extensions/vscode
+        run: |
+          npm ci
+          npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+          npm run build
+          npx --yes @vscode/vsce@4.0.0 package -o puml-vscode.vsix
+
+      - name: Upload vsix
+        uses: actions/upload-artifact@v7
+        with:
+          name: puml-vscode-vsix
+          path: extensions/vscode/puml-vscode.vsix
+          if-no-files-found: error
+
+  publish-vscode-open-vsx:
+    name: Publish extension to Open VSX
+    needs: package-vscode
+    runs-on: ubuntu-latest
+    # Open VSX trusted publishing is bound to this environment name.
+    environment: open-vsx
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download vsix
+        uses: actions/download-artifact@v8
+        with:
+          name: puml-vscode-vsix
+
+      - name: Publish
+        run: npx --yes ovsx@1.2.0 publish puml-vscode.vsix --trusted-publishing --skip-duplicate
+
+  publish-vscode-marketplace:
+    name: Publish extension to VS Code Marketplace
+    needs: package-vscode
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Download vsix
+        uses: actions/download-artifact@v8
+        with:
+          name: puml-vscode-vsix
+
+      # VSCE_PAT is scoped to this step only (never to the job or earlier steps).
+      - name: Publish (skipped when VSCE_PAT is not set)
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "VSCE_PAT is not set; skipping Marketplace publish."
+            exit 0
+          fi
+          npx --yes @vscode/vsce@4.0.0 publish --skip-duplicate --packagePath puml-vscode.vsix
