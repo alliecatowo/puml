@@ -56,8 +56,11 @@ Pass a different site URL after `--` to test a preview build, for example
 
 To check WebKit, run `npx playwright install webkit` followed by
 `PUML_BROWSER=webkit npm run test:studio`. The suite opens one headless browser
-and checks each viewport in a fresh context. It uses a private in-page clipboard
-and synthetic delayed or failed responses. Downloads are read back from disk.
+and checks each viewport in a fresh context from 320 to 1920 px. It checks
+that controls fit inside each pane, keyboard focus remains visible on
+diagnostics, includes and guide previews, and the selected page downloads as
+an SVG. It uses a private in-page clipboard and synthetic delayed or failed
+responses. Downloads are read back from disk.
 
 Studio can render without browser storage, but edits then last only for the
 current page. A pending or incomplete preview disables both Download SVG and

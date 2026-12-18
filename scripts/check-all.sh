@@ -15,7 +15,7 @@ usage() {
 Usage: ./scripts/check-all.sh [--quick] [--skip-bench] [--no-release-build]
 
 Options:
-  --quick              run fast quality gate (skips coverage/release build, enforces quick perf/binary gates)
+  --quick              skip coverage and run the paired benchmark with quick limits
   --skip-bench         skip benchmark gate execution (for deterministic CI validation runs)
   --no-release-build   skip the cargo build --release step (use when a separate binary-size job handles it)
 USAGE
@@ -112,7 +112,7 @@ if [[ "$MODE" == "full" ]]; then
   if [[ "$SKIP_RELEASE_BUILD" -eq 1 ]]; then
     echo "[gate] --no-release-build: skipping cargo build --release (handled by binary_size job)"
   else
-    echo "[gate] cargo build --release -p puml --locked --bin puml"
+    echo "[gate] build and verify the release benchmark candidate"
     if [[ "$(uname -s)" == "Linux" ]]; then
       LTO_ARGS="-C link-arg=-Wl,--as-needed -C link-arg=-Wl,--gc-sections"
     else
@@ -120,12 +120,11 @@ if [[ "$MODE" == "full" ]]; then
     fi
 
     export RUSTFLAGS="${RUSTFLAGS:-} -C strip=symbols -C panic=abort ${LTO_ARGS}"
-    cargo build --release -p puml --locked --bin puml
-
     if command -v strip >/dev/null 2>&1; then
       echo "[gate] stripping release binary"
-      strip --strip-unneeded target/release/puml
+      export PUML_BENCH_STRIPPED=1
     fi
+    ./scripts/bench.sh --build-only
 
     BINARY_BYTES="$(binary_size_bytes target/release/puml)"
     echo "[gate] release binary size: ${BINARY_BYTES} bytes (limit ${BINARY_LIMIT_BYTES})"
@@ -137,18 +136,14 @@ if [[ "$MODE" == "full" ]]; then
 
   if [[ "$SKIP_BENCH" -eq 0 ]]; then
     echo "[gate] benchmark full profile with enforced gates"
-    ./scripts/bench.sh --skip-build --enforce-gates
+    ./scripts/bench.sh --skip-build --enforce-gates --output-dir "${PUML_BENCH_OUTPUT_DIR:-$ROOT_DIR/docs/benchmarks}"
   else
     echo "[gate] benchmark full profile skipped (--skip-bench)"
   fi
 else
   if [[ "$SKIP_BENCH" -eq 0 ]]; then
     echo "[gate] benchmark quick profile with enforced gates"
-    if [[ -x "$ROOT_DIR/target/release/puml" ]]; then
-      ./scripts/bench.sh --quick --skip-build --enforce-gates
-    else
-      ./scripts/bench.sh --quick --enforce-gates
-    fi
+    ./scripts/bench.sh --quick --enforce-gates
   else
     echo "[gate] benchmark quick profile skipped (--skip-bench)"
   fi

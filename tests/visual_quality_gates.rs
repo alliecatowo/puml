@@ -36,10 +36,7 @@ const PROMOTED_FIXTURES: &[PromotedFixture] = &[
         "docs/examples/usecase/06_multi_system_boundary.puml",
         &[ISSUE_VISUAL_GATES, ISSUE_ROUTING, ISSUE_COMPACTNESS],
     ),
-    fixture(
-        "docs/examples/class/31_generic_types_container.puml",
-        &[ISSUE_VISUAL_GATES, ISSUE_COMPACTNESS],
-    ),
+    fixture("docs/examples/class/31_generic_types_container.puml", &[]),
     fixture(
         "docs/examples/class/32_association_class_deep_packages.puml",
         &[ISSUE_VISUAL_GATES, ISSUE_ROUTING, ISSUE_COMPACTNESS],

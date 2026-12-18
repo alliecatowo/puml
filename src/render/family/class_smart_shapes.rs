@@ -16,8 +16,39 @@ use impl_::{
 };
 
 use super::class_layout::class_node_display_name;
-use super::class_members::{count_header_stereotype_members, is_user_stereotype};
+use super::class_members::{
+    builtin_type_stereotype_label, count_header_stereotype_members, is_user_stereotype,
+};
 use super::class_types::ClassNodeGeometry;
+use crate::model::FamilyNodeKind;
+
+/// Minimum height required for specialised DDD/architectural stereotype shapes
+/// so stereotype + class-name baselines remain cleanly separated inside the
+/// shape geometry (hexagon equator, pill caps, cylinder body below top rim).
+pub(super) fn smart_shape_min_height(node: &crate::model::FamilyNode, base_h: i32) -> i32 {
+    if node.kind != FamilyNodeKind::Class {
+        return base_h;
+    }
+    let marker = node
+        .members
+        .first()
+        .and_then(|m| builtin_type_stereotype_label(&m.text));
+    let header_skip = count_header_stereotype_members(&node.members);
+    let extra_stereotypes = header_skip.saturating_sub(1) as i32;
+    let min_h = match marker {
+        Some(
+            "\u{ab}controller\u{bb}"
+            | "\u{ab}value\u{bb}"
+            | "\u{ab}service\u{bb}"
+            | "\u{ab}repository\u{bb}",
+        ) => 72 + extra_stereotypes * 12,
+        Some("\u{ab}aggregate\u{bb}" | "\u{ab}datatype\u{bb}" | "\u{ab}utility\u{bb}") => {
+            60 + extra_stereotypes * 12
+        }
+        _ => return base_h,
+    };
+    base_h.max(min_h)
+}
 
 /// Return the smart-default header fill colour for a DDD/arch stereotype.
 /// Returns `None` when `builtin_type_marker` is not a DDD stereotype.

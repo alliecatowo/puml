@@ -14,7 +14,7 @@
     </p>
 
     <div class="editor-shell">
-      <section class="pane" aria-labelledby="source-title">
+      <section class="pane" id="source-pane" aria-labelledby="source-title" tabindex="-1">
         <header>
           <div class="pane-heading">
             <h2 id="source-title">source.puml</h2>
@@ -52,11 +52,30 @@
             <button id="render-btn" type="button" aria-keyshortcuts="Control+Enter Meta+Enter">Render</button>
             <button id="download-btn" type="button" disabled aria-keyshortcuts="Control+S Meta+S">Download SVG</button>
           </div>
+          <a class="preview-jump source-jump" id="source-jump-link" href="#source-pane" aria-label="Jump to source">Source &uarr;</a>
         </header>
-        <div class="preview-host" id="preview-host">
-          <div class="preview-placeholder">
-            <span class="pill">starting up</span>
-            <p>Initializing in-browser renderer&hellip;</p>
+        <div class="preview-viewport-bar" id="preview-viewport-bar" role="toolbar" aria-label="Preview view controls" aria-controls="preview-host">
+          <div class="viewport-zoom-group">
+            <button id="zoom-out-btn" type="button" aria-label="Zoom out" title="Zoom out (-)" aria-keyshortcuts="-" disabled>&minus;</button>
+            <output id="zoom-readout" for="preview-host" aria-live="polite" aria-label="Zoom level">&mdash;</output>
+            <button id="zoom-in-btn" type="button" aria-label="Zoom in" title="Zoom in (+)" aria-keyshortcuts="+" disabled>+</button>
+          </div>
+          <div class="viewport-mode-group">
+            <button id="zoom-fit-btn" type="button" aria-pressed="false" title="Fit entire diagram in view (F)" aria-keyshortcuts="f" disabled>Fit</button>
+            <button id="zoom-actual-btn" type="button" aria-pressed="false" aria-label="Actual size (100%)" title="Actual size 100% (1)" aria-keyshortcuts="1" disabled>100%</button>
+            <button id="preview-reset-btn" type="button" title="Reset view to readable default (0)" aria-keyshortcuts="0 Home" disabled>Reset view</button>
+            <button id="preview-expand-btn" type="button" aria-pressed="false" aria-label="Expand preview" title="Expand preview to full viewport">Expand</button>
+          </div>
+        </div>
+        <p class="sr-only" id="preview-viewport-hint">
+          Use arrow keys to pan, Shift with arrow keys for larger steps, plus and minus to zoom, F to fit, 1 for actual size, 0 or Home to reset view, and Escape to exit full view.
+        </p>
+        <div class="preview-viewport" id="preview-viewport">
+          <div class="preview-host" id="preview-host" tabindex="0" role="region" aria-label="Diagram preview viewport" aria-describedby="preview-viewport-hint">
+            <div class="preview-placeholder">
+              <span class="pill">starting up</span>
+              <p>Initializing in-browser renderer&hellip;</p>
+            </div>
           </div>
         </div>
         <div class="status-bar" id="preview-status">

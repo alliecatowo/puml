@@ -449,3 +449,27 @@ pub(super) fn resolve_relation_endpoint_key(
     }
     endpoint.to_string()
 }
+
+/// Collect class relation edge IDs (`r{i}`) whose start side carries a hollow
+/// inheritance triangle (`<|--` / `<|..`).
+///
+/// Multiple inheritance children sharing one superclass collapse onto a single
+/// centered triangle source slot in `tracks.rs`, while non-triangle edges
+/// separate into distinct ports.
+pub(super) fn collect_shared_source_port_edges(
+    document: &FamilyDocument,
+) -> std::collections::BTreeSet<String> {
+    document
+        .relations
+        .iter()
+        .enumerate()
+        .filter_map(|(i, rel)| {
+            let (_, _, norm) = normalize_relation_endpoints(&rel.from, &rel.to, &rel.arrow);
+            let is_triangle_start = matches!(
+                norm.start_marker(),
+                Some(crate::model::FamilyRelationEndpointMarker::Triangle)
+            );
+            is_triangle_start.then(|| format!("r{i}"))
+        })
+        .collect()
+}
