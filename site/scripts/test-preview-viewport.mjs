@@ -21,6 +21,8 @@ import {
   computeScrollEdgeCues,
   formatZoomPercent,
   shouldIgnoreKeyboardTarget,
+  allowsExpandedEscapeTarget,
+  getFocusableElements,
   PreviewViewportController,
 } from '../static/js/preview-viewport.js';
 
@@ -388,8 +390,12 @@ function makeMockElement(tagName = 'DIV') {
     className: '',
     textContent: '',
     disabled: false,
+    hidden: false,
+    inert: false,
     title: '',
     style: {},
+    parentElement: null,
+    parentNode: null,
     children: [],
     scrollLeft: 0,
     scrollTop: 0,
@@ -409,6 +415,7 @@ function makeMockElement(tagName = 'DIV') {
     },
     setAttribute(name, val) { attrs.set(name, String(val)); },
     getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+    hasAttribute(name) { return attrs.has(name); },
     removeAttribute(name) { attrs.delete(name); },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
@@ -425,10 +432,33 @@ function makeMockElement(tagName = 'DIV') {
       for (const fn of listeners.get(type) || []) fn(ev);
       return ev;
     },
-    focus() { el.focused = true; },
-    contains(other) { return other === el || el.children.includes(other); },
+    focus() {
+      el.focused = true;
+      if (globalThis.document) {
+        globalThis.document.activeElement = el;
+      }
+    },
+    appendChild(child) {
+      child.parentElement = el;
+      child.parentNode = el;
+      el.children.push(child);
+      return child;
+    },
+    contains(other) {
+      if (!other) return false;
+      if (other === el) return true;
+      return el.children.some((child) => child === other || child.contains?.(other));
+    },
     closest() { return null; },
-    replaceChildren(...nodes) { el.children = nodes; },
+    replaceChildren(...nodes) {
+      for (const node of nodes) {
+        if (node && typeof node === 'object') {
+          node.parentElement = el;
+          node.parentNode = el;
+        }
+      }
+      el.children = nodes;
+    },
     getBoundingClientRect() {
       return { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight };
     },
@@ -694,5 +724,945 @@ test('PreviewViewportController preserves state across edits and syntax-error re
     globalThis.getComputedStyle = prevGetComputedStyle;
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Full Studio DOM tree mock for modal focus containment, keyboard isolation,
+// reframe scroll reset, and canonical SVG immutability tests
+// ---------------------------------------------------------------------------
+
+function createStudioMockEnv({ initialPaneRole = null, initialPaneAriaModal = null } = {}) {
+  const docListeners = new Map();
+  const stageFactory = { nextSvg: null };
+
+  const prevDocument = globalThis.document;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+
+  const html = makeMockElement('HTML');
+  const head = makeMockElement('HEAD');
+  const body = makeMockElement('BODY');
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Outside top-level siblings of <main>
+  const nav = makeMockElement('NAV');
+  nav.id = 'site-nav';
+  const navLink = makeMockElement('A');
+  navLink.setAttribute('href', '/');
+  nav.appendChild(navLink);
+
+  const main = makeMockElement('MAIN');
+  const container = makeMockElement('DIV');
+  const h1 = makeMockElement('H1');
+  const intro = makeMockElement('P');
+  intro.setAttribute('aria-hidden', 'false');
+  const introLink = makeMockElement('A');
+  introLink.setAttribute('href', '/developer/renderer/');
+  intro.appendChild(introLink);
+
+  const editorShell = makeMockElement('DIV');
+  const sourcePane = makeMockElement('SECTION');
+  sourcePane.id = 'source-pane';
+  const cmEditor = makeMockElement('DIV');
+  cmEditor.classList.add('cm-editor');
+  const cmContent = makeMockElement('DIV');
+  cmContent.classList.add('cm-content');
+  cmContent.isContentEditable = true;
+  cmContent.setAttribute('contenteditable', 'true');
+  cmContent.setAttribute('role', 'textbox');
+  cmEditor.appendChild(cmContent);
+  sourcePane.appendChild(cmEditor);
+
+  const preInertSibling = makeMockElement('DIV');
+  preInertSibling.id = 'pre-inert-sibling';
+  preInertSibling.inert = true;
+  preInertSibling.setAttribute('inert', '');
+  preInertSibling.setAttribute('aria-hidden', 'true');
+
+  // Preview pane mirroring site/templates/editor.html
+  const pane = makeMockElement('SECTION');
+  pane.id = 'preview-pane';
+  pane.setAttribute('aria-labelledby', 'preview-title');
+  pane.setAttribute('tabindex', '-1');
+  if (initialPaneRole !== null) pane.setAttribute('role', initialPaneRole);
+  if (initialPaneAriaModal !== null) pane.setAttribute('aria-modal', initialPaneAriaModal);
+
+  const header = makeMockElement('HEADER');
+  const heading = makeMockElement('DIV');
+  const pagePicker = makeMockElement('SELECT');
+  pagePicker.id = 'page-picker';
+  pagePicker.hidden = true;
+  pagePicker.setAttribute('hidden', '');
+  heading.appendChild(pagePicker);
+
+  const controls = makeMockElement('DIV');
+  const frontendPicker = makeMockElement('SELECT');
+  frontendPicker.id = 'frontend-picker';
+  const renderBtn = makeMockElement('BUTTON');
+  renderBtn.id = 'render-btn';
+  const downloadBtn = makeMockElement('BUTTON');
+  downloadBtn.id = 'download-btn';
+  controls.appendChild(frontendPicker);
+  controls.appendChild(renderBtn);
+  controls.appendChild(downloadBtn);
+
+  const sourceJumpLink = makeMockElement('A');
+  sourceJumpLink.id = 'source-jump-link';
+  sourceJumpLink.classList.add('source-jump');
+  sourceJumpLink.setAttribute('href', '#source-pane');
+
+  header.appendChild(heading);
+  header.appendChild(controls);
+  header.appendChild(sourceJumpLink);
+
+  const toolbar = makeMockElement('DIV');
+  toolbar.id = 'preview-viewport-bar';
+  const zoomOutBtn = makeMockElement('BUTTON');
+  zoomOutBtn.id = 'zoom-out-btn';
+  const readout = makeMockElement('OUTPUT');
+  readout.id = 'zoom-readout';
+  const zoomInBtn = makeMockElement('BUTTON');
+  zoomInBtn.id = 'zoom-in-btn';
+  const fitBtn = makeMockElement('BUTTON');
+  fitBtn.id = 'zoom-fit-btn';
+  const actualBtn = makeMockElement('BUTTON');
+  actualBtn.id = 'zoom-actual-btn';
+  const resetBtn = makeMockElement('BUTTON');
+  resetBtn.id = 'preview-reset-btn';
+  const expandBtn = makeMockElement('BUTTON');
+  expandBtn.id = 'preview-expand-btn';
+
+  toolbar.appendChild(zoomOutBtn);
+  toolbar.appendChild(readout);
+  toolbar.appendChild(zoomInBtn);
+  toolbar.appendChild(fitBtn);
+  toolbar.appendChild(actualBtn);
+  toolbar.appendChild(resetBtn);
+  toolbar.appendChild(expandBtn);
+
+  const viewport = makeMockElement('DIV');
+  viewport.id = 'preview-viewport';
+  const host = makeMockElement('DIV');
+  host.id = 'preview-host';
+  host.setAttribute('tabindex', '0');
+  Object.defineProperty(host, 'scrollWidth', {
+    get() {
+      const stage = host.children[0];
+      const w = stage ? (parseFloat(stage.style.width) || 0) + 28 : 0;
+      return Math.max(host.clientWidth, w);
+    },
+  });
+  Object.defineProperty(host, 'scrollHeight', {
+    get() {
+      const stage = host.children[0];
+      const h = stage ? (parseFloat(stage.style.height) || 0) + 28 : 0;
+      return Math.max(host.clientHeight, h);
+    },
+  });
+  viewport.appendChild(host);
+
+  const statusBar = makeMockElement('DIV');
+  statusBar.id = 'preview-status';
+
+  pane.appendChild(header);
+  pane.appendChild(toolbar);
+  pane.appendChild(viewport);
+  pane.appendChild(statusBar);
+
+  editorShell.appendChild(sourcePane);
+  editorShell.appendChild(preInertSibling);
+  editorShell.appendChild(pane);
+
+  container.appendChild(h1);
+  container.appendChild(intro);
+  container.appendChild(editorShell);
+  main.appendChild(container);
+
+  const footer = makeMockElement('FOOTER');
+  footer.id = 'site-footer';
+  const footerLink = makeMockElement('A');
+  footerLink.setAttribute('href', 'https://github.com/alliecatowo/puml');
+  footer.appendChild(footerLink);
+
+  const scriptEl = makeMockElement('SCRIPT');
+  const styleEl = makeMockElement('STYLE');
+  const templateEl = makeMockElement('TEMPLATE');
+
+  body.appendChild(nav);
+  body.appendChild(main);
+  body.appendChild(footer);
+  body.appendChild(scriptEl);
+  body.appendChild(styleEl);
+  body.appendChild(templateEl);
+
+  globalThis.document = {
+    documentElement: html,
+    body,
+    activeElement: body,
+    createElement(tag) {
+      const stage = makeMockElement(tag.toUpperCase());
+      let markup = '';
+      Object.defineProperty(stage, 'innerHTML', {
+        get() { return markup; },
+        set(v) {
+          markup = v;
+          stage._svg = stageFactory.nextSvg;
+        },
+      });
+      stage.querySelector = () => stage._svg || null;
+      stage.getBoundingClientRect = () => {
+        const w = parseFloat(stage.style.width) || 0;
+        const h = parseFloat(stage.style.height) || 0;
+        const padLeft = 14;
+        const left = w > host.clientWidth - 28
+          ? padLeft - host.scrollLeft
+          : (host.clientWidth - w) / 2;
+        const top = h > host.clientHeight - 28
+          ? padLeft - host.scrollTop
+          : (host.clientHeight - h) / 2;
+        return { left, top, width: w, height: h };
+      };
+      return stage;
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    dispatch(type, event = {}) {
+      const ev = {
+        target: globalThis.document.activeElement || body,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        ...event,
+      };
+      for (const fn of docListeners.get(type) || []) fn(ev);
+      return ev;
+    },
+  };
+
+  globalThis.getComputedStyle = (el) => {
+    // Mirror CSS rule: #preview-pane.is-expanded > header > .source-jump { display: none; }
+    const hiddenByExpandedCss = el === sourceJumpLink && pane.classList.contains('is-expanded');
+    return {
+      paddingLeft: '14px',
+      paddingRight: '14px',
+      paddingTop: '14px',
+      paddingBottom: '14px',
+      display: hiddenByExpandedCss ? 'none' : (el?.style?.display || 'block'),
+      visibility: el?.style?.visibility || 'visible',
+    };
+  };
+  globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+
+  const controller = new PreviewViewportController({
+    pane,
+    viewport,
+    host,
+    zoomInBtn,
+    zoomOutBtn,
+    fitBtn,
+    actualBtn,
+    resetBtn,
+    expandBtn,
+    readout,
+  });
+
+  function dispatchKey(key, opts = {}) {
+    const target = opts.target ?? globalThis.document.activeElement ?? body;
+    const ev = {
+      key,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      isComposing: false,
+      target,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+        ev.defaultPrevented = true;
+      },
+      ...opts,
+    };
+    if (pane.contains(target)) {
+      const paneEv = pane.dispatch('keydown', ev);
+      if (paneEv.defaultPrevented) ev.defaultPrevented = true;
+    }
+    const docEv = globalThis.document.dispatch('keydown', ev);
+    if (docEv.defaultPrevented) ev.defaultPrevented = true;
+    return ev;
+  }
+
+  function cleanup() {
+    controller.destroy();
+    globalThis.document = prevDocument;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+
+  return {
+    controller,
+    stageFactory,
+    dispatchKey,
+    cleanup,
+    elements: {
+      html, head, body, nav, navLink, main, container, h1, intro, introLink,
+      editorShell, sourcePane, cmEditor, cmContent, preInertSibling,
+      pane, header, pagePicker, frontendPicker, renderBtn, downloadBtn,
+      sourceJumpLink, toolbar, zoomOutBtn, readout, zoomInBtn, fitBtn,
+      actualBtn, resetBtn, expandBtn, viewport, host, statusBar,
+      footer, footerLink, scriptEl, styleEl, templateEl,
+    },
+  };
+}
+
+test('expanded mode sets inert + aria-hidden on outside siblings and role=dialog/aria-modal on pane, restoring exact prior state on collapse and destroy', () => {
+  for (const priorAttrs of [
+    { initialPaneRole: null, initialPaneAriaModal: null },
+    { initialPaneRole: 'region', initialPaneAriaModal: 'false' },
+  ]) {
+    const env = createStudioMockEnv(priorAttrs);
+    const { controller, elements } = env;
+    const {
+      body, nav, main, container, h1, intro, editorShell, sourcePane,
+      preInertSibling, pane, expandBtn, footer, scriptEl, styleEl, templateEl,
+      cmContent,
+    } = elements;
+
+    try {
+      // Focus begins outside #preview-pane (e.g. WebKit click or CodeMirror focus)
+      cmContent.focus();
+      assert.equal(globalThis.document.activeElement, cmContent);
+
+      // 1. Expand -> outside siblings become inert + aria-hidden, pane becomes modal dialog
+      controller.setExpanded(true);
+      assert.equal(controller.isExpanded(), true);
+      assert.equal(pane.classList.contains('is-expanded'), true);
+      assert.equal(body.classList.contains('has-expanded-preview'), true);
+      assert.equal(pane.getAttribute('role'), 'dialog');
+      assert.equal(pane.getAttribute('aria-modal'), 'true');
+      assert.equal(globalThis.document.activeElement, expandBtn, 'focus moves cleanly into expanded preview');
+
+      // Every sibling along the ancestor path to document.body is inert + aria-hidden="true"
+      for (const outside of [sourcePane, preInertSibling, h1, intro, nav, footer]) {
+        assert.equal(outside.inert, true, `${outside.id || outside.tagName} must be inert while expanded`);
+        assert.equal(outside.getAttribute('aria-hidden'), 'true', `${outside.id || outside.tagName} must be aria-hidden while expanded`);
+      }
+
+      // Ancestors on the path and #preview-pane itself must NOT be inert or aria-hidden
+      for (const pathNode of [pane, editorShell, container, main, body]) {
+        assert.equal(pathNode.inert, false, `${pathNode.id || pathNode.tagName} ancestor must remain non-inert`);
+        assert.equal(pathNode.getAttribute('aria-hidden'), null, `${pathNode.id || pathNode.tagName} ancestor must not be aria-hidden`);
+      }
+
+      // <script>, <style>, <template> siblings must never be touched
+      for (const skipped of [scriptEl, styleEl, templateEl]) {
+        assert.equal(skipped.inert, false, `${skipped.tagName} must not be marked inert`);
+        assert.equal(skipped.getAttribute('aria-hidden'), null, `${skipped.tagName} must not get aria-hidden`);
+      }
+
+      // 2. Collapse via setExpanded(false) -> exact prior attributes and focus restored
+      expandBtn.focused = false;
+      body.focus();
+      controller.setExpanded(false);
+      assert.equal(controller.isExpanded(), false);
+      assert.equal(pane.classList.contains('is-expanded'), false);
+      assert.equal(body.classList.contains('has-expanded-preview'), false);
+      assert.equal(pane.getAttribute('role'), priorAttrs.initialPaneRole);
+      assert.equal(pane.getAttribute('aria-modal'), priorAttrs.initialPaneAriaModal);
+      assert.equal(globalThis.document.activeElement, expandBtn);
+      assert.equal(expandBtn.focused, true);
+
+      for (const restoredClean of [sourcePane, h1, nav, footer]) {
+        assert.equal(restoredClean.inert, false);
+        assert.equal(restoredClean.getAttribute('inert'), null);
+        assert.equal(restoredClean.getAttribute('aria-hidden'), null);
+      }
+      // Exact pre-existing aria-hidden="false" preserved
+      assert.equal(intro.inert, false);
+      assert.equal(intro.getAttribute('aria-hidden'), 'false');
+      // Exact pre-existing inert=true and aria-hidden="true" preserved
+      assert.equal(preInertSibling.inert, true);
+      assert.equal(preInertSibling.getAttribute('inert'), '');
+      assert.equal(preInertSibling.getAttribute('aria-hidden'), 'true');
+
+      // 3. setExpanded(false, { restoreFocus: false }) restores attributes without stealing focus
+      controller.setExpanded(true);
+      expandBtn.focused = false;
+      body.focus();
+      controller.setExpanded(false, { restoreFocus: false });
+      assert.equal(pane.getAttribute('role'), priorAttrs.initialPaneRole);
+      assert.equal(sourcePane.inert, false);
+      assert.equal(expandBtn.focused, false);
+
+      // 4. Re-expand and call destroy() directly -> exact restoration + focus returned to #preview-expand-btn
+      controller.setExpanded(true);
+      assert.equal(sourcePane.inert, true);
+      assert.equal(pane.getAttribute('role'), 'dialog');
+      expandBtn.focused = false;
+      body.focus();
+      controller.destroy();
+
+      assert.equal(controller.isExpanded(), false);
+      assert.equal(pane.classList.contains('is-expanded'), false);
+      assert.equal(body.classList.contains('has-expanded-preview'), false);
+      assert.equal(pane.getAttribute('role'), priorAttrs.initialPaneRole);
+      assert.equal(pane.getAttribute('aria-modal'), priorAttrs.initialPaneAriaModal);
+      assert.equal(sourcePane.inert, false);
+      assert.equal(sourcePane.getAttribute('aria-hidden'), null);
+      assert.equal(intro.getAttribute('aria-hidden'), 'false');
+      assert.equal(preInertSibling.inert, true);
+      assert.equal(preInertSibling.getAttribute('aria-hidden'), 'true');
+      assert.equal(nav.inert, false);
+      assert.equal(footer.inert, false);
+      assert.equal(expandBtn.focused, true);
+      assert.equal(globalThis.document.activeElement, expandBtn);
+
+      // Second destroy() is a safe idempotent no-op
+      controller.destroy();
+    } finally {
+      env.cleanup();
+    }
+  }
+});
+
+test('Tab and Shift+Tab wrap strictly inside #preview-pane while expanded, and Escape collapses and restores focus', () => {
+  const env = createStudioMockEnv();
+  const { controller, stageFactory, dispatchKey, elements } = env;
+  const {
+    body, pane, pagePicker, frontendPicker, renderBtn, downloadBtn,
+    sourceJumpLink, zoomOutBtn, zoomInBtn, fitBtn, actualBtn, resetBtn,
+    expandBtn, host, nav, footer, sourcePane,
+  } = elements;
+
+  try {
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1660 1520',
+      fontSizes: [10, 11, 13],
+      boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+    });
+    controller.mountSvg('<svg viewBox="0 0 1660 1520"/>');
+
+    // When NOT expanded, Tab is never intercepted
+    host.focus();
+    const unexpandedTab = dispatchKey('Tab');
+    assert.equal(unexpandedTab.defaultPrevented, false);
+
+    // Expand preview
+    expandBtn.focus();
+    controller.setExpanded(true);
+
+    // Visible enabled focusables exclude hidden #page-picker and display:none #source-jump-link
+    const expectedOrder = [
+      frontendPicker,
+      renderBtn,
+      downloadBtn,
+      zoomOutBtn,
+      zoomInBtn,
+      fitBtn,
+      actualBtn,
+      resetBtn,
+      expandBtn,
+      host,
+    ];
+    assert.deepEqual(getFocusableElements(pane), expectedOrder);
+    assert.equal(getFocusableElements(pane).includes(sourceJumpLink), false);
+    assert.equal(getFocusableElements(pane).includes(pagePicker), false);
+
+    // 25 forward Tab presses stay 100% inside #preview-pane and wrap host -> frontendPicker
+    const visitedForward = [];
+    for (let i = 0; i < 25; i++) {
+      const ev = dispatchKey('Tab');
+      assert.equal(ev.defaultPrevented, true, `Tab #${i + 1} must be managed while expanded`);
+      const active = globalThis.document.activeElement;
+      assert.equal(pane.contains(active), true, `Tab #${i + 1} must stay inside #preview-pane`);
+      assert.notEqual(active, sourceJumpLink);
+      assert.notEqual(active, pagePicker);
+      assert.equal(nav.contains(active), false);
+      assert.equal(footer.contains(active), false);
+      assert.equal(sourcePane.contains(active), false);
+      visitedForward.push(active);
+    }
+    assert.equal(visitedForward[0], host, 'Tab from expandBtn advances to host');
+    assert.equal(visitedForward[1], frontendPicker, 'Tab from last control wraps to first control');
+    assert.equal(visitedForward[2], renderBtn);
+
+    // Shift+Tab from first control (#frontend-picker, a <select>!) wraps cleanly to last (#preview-host)
+    frontendPicker.focus();
+    const wrapBack = dispatchKey('Tab', { shiftKey: true });
+    assert.equal(wrapBack.defaultPrevented, true);
+    assert.equal(globalThis.document.activeElement, host);
+
+    // Reverse full cycle through all controls
+    for (let i = expectedOrder.length - 2; i >= 0; i--) {
+      const ev = dispatchKey('Tab', { shiftKey: true });
+      assert.equal(ev.defaultPrevented, true);
+      assert.equal(globalThis.document.activeElement, expectedOrder[i]);
+    }
+
+    // WebKit Option+Tab / Option+Shift+Tab also wrap cleanly; Ctrl+Tab / Meta+Tab are never intercepted
+    host.focus();
+    const webkitTab = dispatchKey('Tab', { altKey: true });
+    assert.equal(webkitTab.defaultPrevented, true);
+    assert.equal(globalThis.document.activeElement, frontendPicker);
+
+    const webkitBack = dispatchKey('Tab', { altKey: true, shiftKey: true });
+    assert.equal(webkitBack.defaultPrevented, true);
+    assert.equal(globalThis.document.activeElement, host);
+
+    const ctrlTab = dispatchKey('Tab', { ctrlKey: true });
+    assert.equal(ctrlTab.defaultPrevented, false);
+    const metaTab = dispatchKey('Tab', { metaKey: true });
+    assert.equal(metaTab.defaultPrevented, false);
+
+    // Multi-page picker becoming visible enters Tab order as the new first control
+    pagePicker.hidden = false;
+    pagePicker.removeAttribute('hidden');
+    host.focus();
+    dispatchKey('Tab');
+    assert.equal(globalThis.document.activeElement, pagePicker);
+    dispatchKey('Tab', { shiftKey: true });
+    assert.equal(globalThis.document.activeElement, host);
+    pagePicker.hidden = true;
+    pagePicker.setAttribute('hidden', '');
+
+    // Disabled controls are dynamically skipped (e.g. error placeholder disables zoom/fit/reset)
+    downloadBtn.disabled = true;
+    controller.showPlaceholder('<div class="preview-placeholder">error</div>');
+    const errorOrder = [frontendPicker, renderBtn, expandBtn, host];
+    assert.deepEqual(getFocusableElements(pane), errorOrder);
+    renderBtn.focus();
+    dispatchKey('Tab');
+    assert.equal(globalThis.document.activeElement, expandBtn);
+
+    // Focus landing on document.body or pane enters first/last focusable cleanly
+    body.focus();
+    dispatchKey('Tab', { target: body });
+    assert.equal(globalThis.document.activeElement, frontendPicker);
+    body.focus();
+    dispatchKey('Tab', { shiftKey: true, target: body });
+    assert.equal(globalThis.document.activeElement, host);
+
+    // Defensive focusin redirect if focus somehow escapes outside #preview-pane
+    globalThis.document.activeElement = nav;
+    globalThis.document.dispatch('focusin', { target: nav });
+    assert.equal(pane.contains(globalThis.document.activeElement), true);
+
+    // Escape collapses expanded preview, restores inert/role/aria-modal, and focuses #preview-expand-btn
+    host.focus();
+    expandBtn.focused = false;
+    const esc = dispatchKey('Escape');
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(controller.isExpanded(), false);
+    assert.equal(pane.getAttribute('role'), null);
+    assert.equal(pane.getAttribute('aria-modal'), null);
+    assert.equal(sourcePane.inert, false);
+    assert.equal(nav.inert, false);
+    assert.equal(footer.inert, false);
+    assert.equal(globalThis.document.activeElement, expandBtn);
+    assert.equal(expandBtn.focused, true);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('keyboard shortcuts ignore editable inputs, CodeMirror, contenteditable, select, IME composition, and Ctrl/Meta/Alt combos', () => {
+  // Pure predicate checks
+  assert.equal(shouldIgnoreKeyboardTarget({ tagName: 'INPUT' }), true);
+  assert.equal(shouldIgnoreKeyboardTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(shouldIgnoreKeyboardTarget({ tagName: 'SELECT' }), true);
+  assert.equal(shouldIgnoreKeyboardTarget({ tagName: 'OPTION' }), true);
+  assert.equal(shouldIgnoreKeyboardTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(
+    shouldIgnoreKeyboardTarget({ tagName: 'DIV', getAttribute: (n) => (n === 'contenteditable' ? '' : null) }),
+    true,
+  );
+  assert.equal(
+    shouldIgnoreKeyboardTarget({ tagName: 'DIV', getAttribute: (n) => (n === 'contenteditable' ? 'plaintext-only' : null) }),
+    true,
+  );
+  assert.equal(
+    shouldIgnoreKeyboardTarget({ tagName: 'DIV', getAttribute: (n) => (n === 'contenteditable' ? 'false' : null) }),
+    false,
+  );
+  assert.equal(
+    shouldIgnoreKeyboardTarget({ tagName: 'DIV', classList: { contains: (c) => c === 'cm-content' } }),
+    true,
+  );
+  assert.equal(
+    shouldIgnoreKeyboardTarget({
+      nodeType: 3,
+      parentElement: { tagName: 'DIV', closest: (sel) => sel.includes('.cm-content') },
+    }),
+    true,
+  );
+  assert.equal(
+    shouldIgnoreKeyboardTarget({ tagName: 'DIV', getAttribute: (n) => (n === 'role' ? 'textbox' : null) }),
+    true,
+  );
+
+  const env = createStudioMockEnv();
+  const { controller, stageFactory, dispatchKey, elements } = env;
+  const { host, pane, frontendPicker, cmContent } = elements;
+
+  try {
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1660 1520',
+      fontSizes: [10, 11, 13],
+      boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+    });
+    controller.mountSvg('<svg viewBox="0 0 1660 1520"/>');
+    controller.setActualSize();
+    controller.zoomIn(); // 125%, custom mode
+    host.scrollLeft = 220;
+    host.scrollTop = 180;
+    controller.setExpanded(true);
+
+    const baseline = controller.getState();
+
+    const inputEl = makeMockElement('INPUT');
+    const textareaEl = makeMockElement('TEXTAREA');
+    const editableEl = makeMockElement('DIV');
+    editableEl.setAttribute('contenteditable', 'plaintext-only');
+    const cmLineText = { nodeType: 3, parentElement: cmContent };
+    const editableTargets = [inputEl, textareaEl, frontendPicker, cmContent, editableEl, cmLineText];
+    const shortcutKeys = [
+      '+', '=', '-', '_', 'f', 'F', '1', '0', 'Home', 'Escape',
+      'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    ];
+
+    for (const target of editableTargets) {
+      for (const key of shortcutKeys) {
+        // Escape on a <select> intentionally dismisses expanded preview (covered separately below)
+        if (key === 'Escape' && target === frontendPicker) continue;
+        const paneEv = pane.dispatch('keydown', { key, target });
+        assert.equal(paneEv.defaultPrevented, false, `pane keydown "${key}" must ignore ${target.tagName || 'text'}`);
+        const docEv = globalThis.document.dispatch('keydown', { key, target });
+        assert.equal(docEv.defaultPrevented, false, `document keydown "${key}" must ignore ${target.tagName || 'text'}`);
+      }
+    }
+    assert.deepEqual(controller.getState(), baseline, 'editable targets must not mutate viewport state');
+
+    // Modifier combos (Ctrl / Meta / Alt) and IME composition must never be intercepted
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) {
+      for (const key of shortcutKeys) {
+        const ev = dispatchKey(key, { target: host, ...mod });
+        assert.equal(ev.defaultPrevented, false, `modified key "${key}" (${JSON.stringify(mod)}) must not be intercepted`);
+      }
+    }
+    assert.deepEqual(controller.getState(), baseline, 'modifier combos must not mutate viewport state');
+
+    // Positive check: unmodified shortcuts on #preview-host still work
+    assert.equal(dispatchKey('f', { target: host }).defaultPrevented, true);
+    assert.equal(controller.getState().mode, 'fit');
+    assert.equal(dispatchKey('1', { target: host }).defaultPrevented, true);
+    assert.equal(controller.getState().mode, 'actual');
+    assert.equal(dispatchKey('=', { target: host }).defaultPrevented, true);
+    assert.equal(controller.getState().scale, 1.25);
+    assert.equal(dispatchKey('_', { target: host }).defaultPrevented, true);
+    assert.equal(controller.getState().scale, 1.0);
+    assert.equal(dispatchKey('0', { target: host }).defaultPrevented, true);
+    assert.equal(controller.getState().mode, 'auto');
+    assert.equal(dispatchKey('Escape', { target: host }).defaultPrevented, true);
+    assert.equal(controller.isExpanded(), false);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('Escape from a focused <select> inside expanded preview collapses it and restores focus (#1681)', () => {
+  // Predicate: non-text form controls allow Escape dismissal; text entry never does
+  assert.equal(allowsExpandedEscapeTarget(null), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'SELECT' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'select' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'OPTION' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'checkbox' }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', getAttribute: (n) => (n === 'type' ? 'Range' : null) }), true);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'text' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'INPUT', type: 'search' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'TEXTAREA' }), false);
+  assert.equal(allowsExpandedEscapeTarget({ tagName: 'DIV', isContentEditable: true }), false);
+  assert.equal(allowsExpandedEscapeTarget({ nodeType: 3, parentElement: { tagName: 'SELECT' } }), true);
+
+  for (const pickerName of ['frontendPicker', 'pagePicker']) {
+    for (const via of ['pane', 'document']) {
+      const env = createStudioMockEnv();
+      const { controller, stageFactory, dispatchKey, elements } = env;
+      const { pane, expandBtn, sourcePane, nav, footer } = elements;
+      const picker = elements[pickerName];
+      try {
+        stageFactory.nextSvg = makeMockSvg({
+          viewBox: '0 0 1660 1520',
+          fontSizes: [10, 11, 13],
+          boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+        });
+        controller.mountSvg('<svg viewBox="0 0 1660 1520"/>');
+        picker.hidden = false;
+        picker.removeAttribute('hidden');
+        expandBtn.focus();
+        controller.setExpanded(true);
+        picker.value = pickerName === 'frontendPicker' ? 'mermaid' : '2';
+        const valueBefore = picker.value;
+
+        picker.focus();
+        expandBtn.focused = false;
+        const ev = via === 'pane'
+          ? dispatchKey('Escape', { target: picker })
+          : globalThis.document.dispatch('keydown', { key: 'Escape', target: picker });
+
+        const label = `${pickerName} via ${via}`;
+        assert.equal(ev.defaultPrevented, true, `${label}: Escape must be handled`);
+        assert.equal(controller.isExpanded(), false, `${label}: Escape must collapse expanded preview`);
+        assert.equal(pane.getAttribute('aria-modal'), null, `${label}: aria-modal cleared`);
+        assert.equal(sourcePane.inert, false, `${label}: source pane no longer inert`);
+        assert.equal(nav.inert, false, `${label}: nav no longer inert`);
+        assert.equal(footer.inert, false, `${label}: footer no longer inert`);
+        assert.equal(globalThis.document.activeElement, expandBtn, `${label}: focus returns to Expand`);
+        assert.equal(expandBtn.focused, true, `${label}: Expand button focused`);
+        assert.equal(picker.value, valueBefore, `${label}: picker selection is preserved`);
+
+        // Once collapsed, Escape on the select is left alone (native behaviour preserved)
+        picker.focus();
+        const after = dispatchKey('Escape', { target: picker });
+        assert.equal(after.defaultPrevented, false, `${label}: collapsed Escape on select is not intercepted`);
+      } finally {
+        env.cleanup();
+      }
+    }
+  }
+
+  // Modifier/IME Escape on a select is still never intercepted while expanded
+  const env = createStudioMockEnv();
+  const { controller, dispatchKey, elements } = env;
+  try {
+    controller.setExpanded(true);
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) {
+      const ev = dispatchKey('Escape', { target: elements.frontendPicker, ...mod });
+      assert.equal(ev.defaultPrevented, false, `modified Escape ${JSON.stringify(mod)} must not be intercepted`);
+      assert.equal(controller.isExpanded(), true);
+    }
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('requestReframe clears stale scroll across new diagram mounts while normal edits and error recovery preserve zoom/scroll', () => {
+  const env = createStudioMockEnv();
+  const { controller, stageFactory, elements } = env;
+  const { host } = elements;
+
+  try {
+    // 1. Mount wide Diagram 1, zoom to 125%, and pan deeply
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1660 1520',
+      fontSizes: [10, 11, 13],
+      boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+    });
+    controller.mountSvg('<svg id="wide-1"/>');
+    controller.setActualSize();
+    controller.zoomIn();
+    host.scrollLeft = 620;
+    host.scrollTop = 380;
+    host.dispatch('scroll');
+    const saved = controller.getState();
+    assert.equal(saved.mode, 'custom');
+    assert.equal(saved.scale, 1.25);
+    assert.equal(saved.scrollLeft, 620);
+    assert.equal(saved.scrollTop, 380);
+
+    // 2. Normal incremental edit preserves zoom and scroll
+    controller.mountSvg('<svg id="wide-1-edit"/>');
+    assert.equal(controller.getState().mode, 'custom');
+    assert.equal(controller.getState().scale, 1.25);
+    assert.equal(host.scrollLeft, 620);
+    assert.equal(host.scrollTop, 380);
+
+    // 3. Transient syntax error -> recovery without requestReframe preserves zoom and scroll
+    controller.showPlaceholder('<div class="preview-placeholder">syntax error</div>');
+    assert.equal(host.scrollLeft, 0);
+    assert.equal(host.scrollTop, 0);
+    controller.mountSvg('<svg id="wide-1-recovered"/>');
+    assert.equal(controller.getState().mode, 'custom');
+    assert.equal(controller.getState().scale, 1.25);
+    assert.equal(host.scrollLeft, 620);
+    assert.equal(host.scrollTop, 380);
+
+    // 4. requestReframe() before pasting a small diagram clears stale scroll — even across
+    //    a trailing scroll event, an intermediate placeholder, and an invalid mount!
+    controller.requestReframe();
+    host.scrollLeft = 700;
+    host.scrollTop = 440;
+    host.dispatch('scroll'); // trailing scroll from outgoing diagram must not pollute next mount
+    controller.showPlaceholder('<div class="preview-placeholder">transient paste error</div>');
+    stageFactory.nextSvg = null;
+    assert.equal(controller.mountSvg('<div>no svg yet</div>'), false);
+
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 232 172',
+      fontSizes: [12, 12],
+      boxes: [{ x: 16, y: 16, width: 80, height: 32 }],
+    });
+    assert.equal(controller.mountSvg('<svg id="small-pasted"/>'), true);
+    assert.equal(controller.getState().mode, 'auto');
+    assert.equal(controller.getState().scale, 1.0);
+    assert.equal(host.scrollLeft, 0);
+    assert.equal(host.scrollTop, 0);
+    assert.equal(controller.getState().scrollLeft, 0);
+    assert.equal(controller.getState().scrollTop, 0);
+
+    // 5. requestReframe() before mounting a metricless SVG also clears stale scroll
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1660 1520',
+      fontSizes: [10, 11, 13],
+      boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+    });
+    controller.mountSvg('<svg id="wide-again"/>', { reframe: true });
+    controller.zoomIn();
+    host.scrollLeft = 540;
+    host.scrollTop = 310;
+    host.dispatch('scroll');
+
+    controller.requestReframe();
+    stageFactory.nextSvg = {
+      tagName: 'svg',
+      getAttribute: () => null,
+      querySelectorAll: () => [],
+    };
+    assert.equal(controller.mountSvg('<svg id="metricless"/>'), true);
+    assert.equal(controller.getState().mode, 'auto');
+    assert.equal(controller.getState().scale, 1.0);
+    assert.equal(host.scrollLeft, 0);
+    assert.equal(host.scrollTop, 0);
+    assert.equal(controller.getState().scrollLeft, 0);
+    assert.equal(controller.getState().scrollTop, 0);
+
+    // 6. requestReframe() before mounting a new wide diagram resets scrollTop=0 and frames top content
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1660 1520',
+      fontSizes: [10, 11, 13],
+      boxes: [{ x: 598, y: 142, width: 140, height: 44 }],
+    });
+    controller.mountSvg('<svg id="wide-before-d06"/>', { reframe: true });
+    host.scrollLeft = 750;
+    host.scrollTop = 490;
+    host.dispatch('scroll');
+
+    controller.requestReframe();
+    stageFactory.nextSvg = makeMockSvg({
+      viewBox: '0 0 1245 1178',
+      fontSizes: [10, 10, 11, 13],
+      boxes: [
+        { x: 142, y: 222, width: 140, height: 44 },
+        { x: 945, y: 222, width: 140, height: 44 },
+      ],
+    });
+    controller.mountSvg('<svg id="wide-d06"/>');
+    assert.equal(controller.getState().mode, 'auto');
+    assert.equal(host.scrollLeft, 126);
+    assert.equal(host.scrollTop, 0);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('canonical SVG markup and mounted <svg> DOM stay byte-identical and unmutated across Fit, 100%, 125%, pan, and Expand transitions', async () => {
+  const canonicalSvg = await readFile(
+    resolve(repoRoot, 'docs/examples/deployment/05_three_tier_cloud_onprem.svg'),
+    'utf8',
+  );
+  const vbMatch = canonicalSvg.match(/viewBox="([^"]+)"/);
+  assert(vbMatch, 'fixture SVG must include viewBox');
+
+  const env = createStudioMockEnv();
+  const { controller, stageFactory, dispatchKey, elements } = env;
+  const { host, readout } = elements;
+
+  let svgMutations = 0;
+  const recordMutation = () => { svgMutations++; };
+
+  const immutableText = {
+    tagName: 'text',
+    textContent: 'CDN',
+    getAttribute: (n) => (n === 'font-size' ? '11' : null),
+    setAttribute: recordMutation,
+    removeAttribute: recordMutation,
+    closest: () => null,
+  };
+  const immutableNode = {
+    tagName: 'rect',
+    getAttribute: () => null,
+    setAttribute: recordMutation,
+    removeAttribute: recordMutation,
+    closest: () => null,
+    getBBox: () => ({ x: 598, y: 142, width: 140, height: 44 }),
+  };
+  const immutableSvg = {
+    tagName: 'svg',
+    getAttribute: (n) => (n === 'viewBox' ? vbMatch[1] : null),
+    setAttribute: recordMutation,
+    removeAttribute: recordMutation,
+    style: new Proxy({}, {
+      set() {
+        svgMutations++;
+        return true;
+      },
+    }),
+    querySelectorAll(sel) {
+      if (sel === 'text') return [immutableText];
+      if (sel.includes('uml-node')) return [immutableNode];
+      return [];
+    },
+  };
+
+  try {
+    stageFactory.nextSvg = immutableSvg;
+    assert.equal(controller.mountSvg(canonicalSvg), true);
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+
+    // Transition 1: Fit
+    controller.setFit();
+    assert.equal(controller.getState().mode, 'fit');
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+    assert.equal(svgMutations, 0);
+
+    // Transition 2: 100% -> 125% + keyboard pan
+    controller.setActualSize();
+    assert.equal(readout.textContent, '100%');
+    controller.zoomIn();
+    assert.equal(readout.textContent, '125%');
+    host.focus();
+    dispatchKey('ArrowRight', { target: host });
+    dispatchKey('ArrowDown', { shiftKey: true, target: host });
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+    assert.equal(svgMutations, 0);
+
+    // Transition 3: Expand to larger fullscreen viewport and back
+    host.clientWidth = 1440;
+    host.clientHeight = 900;
+    controller.setExpanded(true);
+    assert.equal(controller.isExpanded(), true);
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+    assert.equal(svgMutations, 0);
+
+    controller.setFit();
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+    assert.equal(svgMutations, 0);
+
+    host.clientWidth = 358;
+    host.clientHeight = 506;
+    controller.setExpanded(false);
+    assert.equal(controller.isExpanded(), false);
+    controller.resetView();
+    assert.equal(controller.stage.innerHTML, canonicalSvg);
+    assert.equal(svgMutations, 0, 'viewport transitions must never mutate canonical <svg> DOM or export string');
+  } finally {
+    env.cleanup();
   }
 });

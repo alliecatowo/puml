@@ -7,26 +7,30 @@
 {% block content %}
 <div class="container">
   <div class="docs">
-    <aside class="sidebar">
+    <aside class="sidebar" aria-label="Documentation sidebar">
       {% set current_path = page.path %}
       {% include "partials/sidebar.html" %}
     </aside>
 
-    <main class="prose">
+    <main id="main-content" class="prose" tabindex="-1">
       <h1>{{ page.title }}</h1>
       {{ page.content | safe }}
     </main>
 
-    <aside class="toc">
-      {% if page.toc and page.toc | length > 0 %}
-        <h4>On this page</h4>
+    {% if page.toc and page.toc | length > 0 %}
+    <aside class="toc" aria-label="Table of contents">
+      <nav aria-labelledby="toc-heading">
+        <p class="toc-heading" id="toc-heading" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-mute); margin: 0 0 8px;">On this page</p>
         <ul>
         {% for h in page.toc %}
           <li><a href="#{{ h.id }}">{{ h.title }}</a></li>
         {% endfor %}
         </ul>
-      {% endif %}
+      </nav>
     </aside>
+    {% else %}
+    <div class="toc" aria-hidden="true"></div>
+    {% endif %}
   </div>
 </div>
 {% endblock %}
