@@ -1,4 +1,5 @@
 use crate::model::FamilyGroup;
+use crate::render::graph_layout::GroupTabSpec;
 use crate::render::svg::escape_text;
 
 use super::class_types::ClassNodeBox;
@@ -14,12 +15,46 @@ pub(super) struct ClassGroupFrameRect {
     /// Used by `snap_path_to_frame_boundaries` to push horizontal routing segments
     /// below the header (#1446).
     pub(super) label_header: i32,
+    /// Canonical width of the opaque package/rectangle header tab, or `None`
+    /// for frameless/non-tab groups (e.g. `namespace`, `together`).
+    #[allow(dead_code)]
+    pub(super) tab_w: Option<i32>,
 }
 
 pub(super) const CLASS_GROUP_DEPTH_OUTSET: i32 = 18;
 pub(super) const CLASS_GROUP_BASE_PAD: i32 = 20;
 pub(super) const CLASS_GROUP_TAB_HEIGHT: i32 = 24;
 pub(super) const CLASS_GROUP_LABEL_GAP: i32 = 28;
+
+/// Canonical pixel width of a package/rectangle header tab given its display
+/// label length and enclosing frame width.
+pub(super) fn class_group_tab_width(label_len: usize, frame_w: i32) -> i32 {
+    ((label_len as i32) * 8 + 16).max(60).min(frame_w)
+}
+
+/// Build graph-layout tab specs for every tab-bearing group frame so the
+/// orthogonal router computes identical tab rectangles to `render_class_group_frames`.
+pub(super) fn build_group_tab_specs(
+    group_frames: &[RenderGroupFrame],
+    resolve_id: impl Fn(&str) -> String,
+) -> Vec<GroupTabSpec> {
+    let max_depth = group_frames.iter().map(|f| f.depth).max().unwrap_or(0);
+    group_frames
+        .iter()
+        .filter(|g| matches!(g.kind.as_str(), "rectangle" | "package"))
+        .map(|g| GroupTabSpec {
+            scope: g.scope.clone(),
+            member_ids: g.member_ids.iter().map(|m| resolve_id(m)).collect(),
+            depth: g.depth,
+            max_depth,
+            label_len: g.display_label().len(),
+            base_pad: CLASS_GROUP_BASE_PAD,
+            depth_outset: CLASS_GROUP_DEPTH_OUTSET,
+            tab_height: CLASS_GROUP_TAB_HEIGHT,
+            label_gap: CLASS_GROUP_LABEL_GAP,
+        })
+        .collect()
+}
 
 pub(super) fn class_group_frame_rect(
     group: &RenderGroupFrame,
@@ -53,12 +88,16 @@ pub(super) fn class_group_frame_rect(
     let w = (gx_max - gx_min) + pad * 2;
     let h = (gy_max - gy_min) + pad * 2 + label_header;
 
+    let tab_w = matches!(group.kind.as_str(), "rectangle" | "package")
+        .then(|| class_group_tab_width(group.display_label().len(), w));
+
     Some(ClassGroupFrameRect {
         x,
         y,
         w,
         h,
         label_header,
+        tab_w,
     })
 }
 
@@ -82,15 +121,13 @@ pub(super) fn render_class_group_frames(
         let fh = rect.h;
 
         let group_label = group.display_label();
-        let uses_tab_header = matches!(group.kind.as_str(), "rectangle" | "package");
 
         out.push_str(&format!(
             "<rect class=\"uml-group-frame\" data-uml-group=\"{}\" x=\"{fx}\" y=\"{fy}\" width=\"{fw}\" height=\"{fh}\" rx=\"6\" ry=\"6\" fill=\"none\" stroke=\"#6366f1\" stroke-width=\"1.5\" stroke-dasharray=\"5 3\"/>",
             escape_text(&group.scope)
         ));
-        if uses_tab_header {
+        if let Some(tab_w) = rect.tab_w {
             let tab_h = CLASS_GROUP_TAB_HEIGHT;
-            let tab_w = ((group_label.len() as i32) * 8 + 16).max(60).min(fw);
             out.push_str(&format!(
                 "<rect x=\"{fx}\" y=\"{fy}\" width=\"{tab_w}\" height=\"{tab_h}\" rx=\"6\" ry=\"6\" fill=\"#ffffff\" stroke=\"#6366f1\" stroke-width=\"1.5\"/>"
             ));

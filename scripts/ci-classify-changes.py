@@ -33,6 +33,7 @@ FULL_GATE_EXACT = {
     "scripts/check-all.sh",
     "scripts/bench.sh",
     "scripts/bench_gate.py",
+    "scripts/bench_run.py",
     "scripts/ci-classify-changes.py",
     ".github/workflows/pr-gate.yml",
 }

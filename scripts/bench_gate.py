@@ -8,10 +8,29 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
+import re
 import sys
 
 POLICY_VERSION = "bench-gate-v2-2026-05-17"
+MEASUREMENT_VERSION = "paired-cli-v1"
+REFERENCE_REVISION = "e38e45dd6c790251b67d295b4053bdd2a8fe6c34"
+TIMING_TOOL = "python-perf-counter"
+WARMUPS = 2
+SAMPLE_COUNTS = {"full": 12, "quick": 7}
+FIXTURES = (
+    pathlib.Path("tests/fixtures/basic/hello.puml"),
+    pathlib.Path("tests/fixtures/structure/multi_three.puml"),
+)
+SCENARIO_NAMES = (
+    "cold_start_help",
+    "parser_check",
+    "parser_dump_scene",
+    "render_file",
+    "render_stdin",
+    "render_stdin_multi",
+)
 
 
 def policy_metadata(
@@ -107,12 +126,16 @@ def command_trend(args: argparse.Namespace) -> int:
         previous = None
 
     rows = build_rows(current, previous)
+    paired = bool(
+        previous and previous.get("role") == "reference"
+        and current.get("measurement") == previous.get("measurement")
+    )
 
     trend = {
         "timestamp_utc": args.timestamp_utc,
         "mode": args.mode,
-        "source": str(args.current),
-        "baseline_source": str(args.previous),
+        "source": args.current.name,
+        "baseline_source": args.previous.name,
         "binary": {
             "path": current.get("binary"),
             "size_bytes": args.binary_bytes,
@@ -130,6 +153,8 @@ def command_trend(args: argparse.Namespace) -> int:
             "timestamp_utc": None if previous is None else previous.get("timestamp_utc"),
             "available": previous is not None,
             "mode_match": baseline_mode_match,
+            "kind": "pinned-reference" if paired else "historical",
+            "revision": previous.get("revision") if paired else None,
         },
         "environment": {
             "host": args.host,
@@ -152,7 +177,9 @@ def command_trend(args: argparse.Namespace) -> int:
         "",
         f"- Timestamp (UTC): `{args.timestamp_utc}`",
         f"- Mode: `{args.mode}`",
-        f"- Baseline source: `{args.previous}`",
+        f"- Baseline source: `{args.previous.name}`",
+        f"- Baseline kind: `{trend['baseline']['kind']}`",
+        f"- Reference revision: `{trend['baseline']['revision'] or 'n/a'}`",
         f"- Baseline mode match: `{str(baseline_mode_match).lower()}`",
         f"- Baseline timestamp (UTC): `{trend['baseline']['timestamp_utc'] or 'none'}`",
         f"- Binary: `{args.binary_bytes}` bytes (limit `{args.binary_limit_bytes}`)",
@@ -183,6 +210,79 @@ def command_trend(args: argparse.Namespace) -> int:
     )
     args.output_md.write_text("\n".join(lines) + "\n")
     return 0
+
+
+def hex_string(value: object, length: int) -> bool:
+    return isinstance(value, str) and re.fullmatch(f"[a-f0-9]{{{length}}}", value) is not None
+
+
+def validate_pair(current: dict, previous: dict, mode: str) -> None:
+    policy = expected_policy_for_mode(mode)
+    for role, report in (("candidate", current), ("reference", previous)):
+        if not isinstance(report, dict) or report.get("role") != role:
+            raise ValueError(f"missing or invalid {role} benchmark report")
+        if report.get("mode") != mode or report.get("benchmark_policy") != policy:
+            raise ValueError(f"{role} benchmark mode or policy does not match {mode}")
+        if not hex_string(report.get("revision"), 40):
+            raise ValueError(f"{role} benchmark revision is missing or malformed")
+        if report.get("binary") != f"{role}/puml" or not hex_string(report.get("binary_identity"), 64):
+            raise ValueError(f"{role} binary identity is missing or invalid")
+        if type(report.get("binary_bytes")) is not int or report["binary_bytes"] <= 0:
+            raise ValueError(f"{role} binary size is missing or invalid")
+        if not hex_string(report.get("binary_sha256"), 64):
+            raise ValueError(f"{role} binary digest is missing or invalid")
+        environment = report.get("environment")
+        if not isinstance(environment, dict) or environment.get("timing_tool") != TIMING_TOOL or any(
+            not isinstance(environment.get(field), str) or not environment[field]
+            for field in ("host", "os", "kernel", "arch", "rustc")
+        ):
+            raise ValueError(f"{role} benchmark environment or timing backend is missing or invalid")
+        measurement = report.get("measurement")
+        if not isinstance(measurement, dict) or measurement.get("version") != MEASUREMENT_VERSION:
+            raise ValueError(f"{role} benchmark measurement method is missing or incompatible")
+        if not hex_string(measurement.get("session"), 32) or measurement.get("warmups") != WARMUPS:
+            raise ValueError(f"{role} benchmark session or warmups are missing or invalid")
+        fixtures = measurement.get("fixtures")
+        if not isinstance(fixtures, dict) or set(fixtures) != set(map(str, FIXTURES)) or any(
+            not hex_string(value, 64) for value in fixtures.values()
+        ):
+            raise ValueError(f"{role} benchmark fixture digests are missing or invalid")
+        profile = measurement.get("profile")
+        if (
+            not isinstance(profile, dict) or profile.get("cargo_profile") != "release"
+            or not isinstance(profile.get("compiler"), str) or not profile["compiler"]
+            or not hex_string(profile.get("configuration_sha256"), 64)
+            or type(profile.get("stripped")) is not bool
+            or profile["compiler"].splitlines()[0] != environment["rustc"]
+        ):
+            raise ValueError(f"{role} benchmark compiler or release profile is missing or invalid")
+        scenarios = report.get("scenarios")
+        if not isinstance(scenarios, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in scenarios
+        ):
+            raise ValueError(f"{role} benchmark scenarios are missing or malformed")
+        names = [row["name"] for row in scenarios]
+        if len(names) != len(SCENARIO_NAMES) or set(names) != set(SCENARIO_NAMES):
+            raise ValueError(f"{role} benchmark must include each of the six scenarios exactly once")
+        for row in scenarios:
+            if row.get("tool") != TIMING_TOOL or type(row.get("runs")) is not int or row["runs"] != SAMPLE_COUNTS[mode]:
+                raise ValueError(f"{role} {row['name']}: invalid timing backend or sample count")
+            mean, deviation = row.get("mean_ms"), row.get("stddev_ms")
+            if (
+                type(mean) not in (int, float) or not math.isfinite(mean) or mean <= 0
+                or type(deviation) not in (int, float) or not math.isfinite(deviation) or deviation < 0
+            ):
+                raise ValueError(f"{role} {row['name']}: missing or invalid timing metrics")
+
+    if previous["revision"] != REFERENCE_REVISION:
+        raise ValueError("reference revision does not match the pinned commit")
+    if current["binary_identity"] == previous["binary_identity"]:
+        raise ValueError("candidate and reference must be independently built binaries")
+    if current["environment"] != previous["environment"]:
+        raise ValueError("candidate and reference benchmark environments differ")
+    for field in ("session", "fixtures", "profile", "warmups", "version"):
+        if current["measurement"][field] != previous["measurement"][field]:
+            raise ValueError(f"candidate and reference benchmark {field} differ")
 
 
 def eval_failures(
@@ -288,22 +388,23 @@ def command_validate_artifacts(args: argparse.Namespace) -> int:
 
 def command_failures(args: argparse.Namespace) -> int:
     current = load_json(args.current)
-    previous = maybe_load_json(args.previous)
-
+    previous = load_json(args.previous)
+    validate_pair(current, previous, args.mode)
+    policy = expected_policy_for_mode(args.mode)
     failures = eval_failures(
         current=current,
         previous=previous,
         mode=args.mode,
-        abs_limit=args.abs_limit,
-        regression_limit_pct=args.regression_limit_pct,
-        regression_min_delta_ms=args.regression_min_delta_ms,
-        binary_bytes=args.binary_bytes,
-        binary_limit_bytes=args.binary_limit_bytes,
+        abs_limit=policy["absolute_mean_ms_limit"],
+        regression_limit_pct=policy["regression_pct_limit"],
+        regression_min_delta_ms=policy["regression_min_delta_ms"],
+        binary_bytes=current["binary_bytes"],
+        binary_limit_bytes=policy["binary_limit_bytes"],
     )
 
     for line in failures:
         print(line)
-    return 0
+    return 1 if failures else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -334,11 +435,6 @@ def build_parser() -> argparse.ArgumentParser:
     failures.add_argument("--current", type=pathlib.Path, required=True)
     failures.add_argument("--previous", type=pathlib.Path, required=True)
     failures.add_argument("--mode", required=True)
-    failures.add_argument("--abs-limit", type=float, required=True)
-    failures.add_argument("--regression-limit-pct", type=float, required=True)
-    failures.add_argument("--regression-min-delta-ms", type=float, required=True)
-    failures.add_argument("--binary-bytes", type=int, required=True)
-    failures.add_argument("--binary-limit-bytes", type=int, required=True)
     failures.set_defaults(func=command_failures)
 
     validate = sub.add_parser(
@@ -354,7 +450,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (OSError, ValueError, OverflowError) as exc:
+        parser.exit(1, f"[bench] {exc}\n")
 
 
 if __name__ == "__main__":

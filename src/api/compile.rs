@@ -18,7 +18,7 @@ use crate::api::render::render_artifact_pages_from_model;
 use crate::api::types::ParsePipelineOptions;
 use crate::diagnostic::Diagnostic;
 use crate::language_service::{
-    diagnostics_with_options, document_symbols, semantic_tokens, DocumentSymbolKind,
+    document_symbols, normalize_with_diagnostics, semantic_tokens, DocumentSymbolKind,
     SemanticTokenKind,
 };
 
@@ -180,8 +180,32 @@ pub fn compile_with_options(
     source: &str,
     options: &ParsePipelineOptions,
 ) -> Result<CompileResult, Diagnostic> {
-    // 1. Diagnostics (parse + normalize warnings).
-    let diagnostics_report = diagnostics_with_options(source, options);
+    // Extract symbols before normalization takes ownership of the AST.
+    let (parsed, family_str, symbol_dtos) =
+        match super::pipeline::parse_with_frontend_map(source, options) {
+            Ok((result, map)) => {
+                let family_str = super::pipeline::map_ast_kind_to_family(result.document.kind)
+                    .as_str()
+                    .to_owned();
+                let symbol_dtos = document_symbols(&result.document)
+                    .into_iter()
+                    .map(|sym| {
+                        let span = map.as_ref().map_or(sym.span, |m| m.map_span(sym.span));
+                        DocumentSymbolDto {
+                            name: sym.name,
+                            kind: document_symbol_kind_str(sym.kind),
+                            span: SpanDto {
+                                start: span.start,
+                                end: span.end,
+                            },
+                        }
+                    })
+                    .collect();
+                (Ok(result), family_str, symbol_dtos)
+            }
+            Err(error) => (Err(error), "unknown".to_owned(), Vec::new()),
+        };
+    let (diagnostics_report, model) = normalize_with_diagnostics(source, parsed);
     let has_errors = diagnostics_report
         .diagnostics
         .iter()
@@ -207,7 +231,7 @@ pub fn compile_with_options(
         })
         .collect();
 
-    // 2. Semantic tokens.
+    // Tokens refer to the original editor buffer.
     let token_dtos: Vec<SemanticTokenDto> = semantic_tokens(source)
         .into_iter()
         .map(|t| SemanticTokenDto {
@@ -220,56 +244,22 @@ pub fn compile_with_options(
         })
         .collect();
 
-    // 3. Parse + normalize to extract symbols and model summary.
-    //    We try a best-effort parse; on failure we return an empty model.
-    let (svg_pages, model_summary, symbol_dtos, family_str) = match crate::parse(source) {
-        Ok(document) => {
-            // Document symbols from raw AST.
-            let sym_dtos: Vec<DocumentSymbolDto> = document_symbols(&document)
+    let (svg_pages, model_summary) = if let Some(model) = model {
+        let pages = if has_errors {
+            Vec::new()
+        } else {
+            render_artifact_pages_from_model(&model)
                 .into_iter()
-                .map(|sym| DocumentSymbolDto {
-                    name: sym.name.clone(),
-                    kind: document_symbol_kind_str(sym.kind),
-                    span: SpanDto {
-                        start: sym.span.start,
-                        end: sym.span.end,
-                    },
-                })
-                .collect();
-
-            let detected_family = crate::api::pipeline::map_ast_kind_to_family(document.kind);
-            let family_str = detected_family.as_str().to_string();
-
-            match crate::normalize::normalize_family(document) {
-                Ok(model) => {
-                    let summary = model_summary_from_normalized(&model);
-                    let pages = if has_errors {
-                        Vec::new()
-                    } else {
-                        render_artifact_pages_from_model(&model)
-                            .into_iter()
-                            .map(|a| a.svg)
-                            .collect()
-                    };
-                    (pages, summary, sym_dtos, family_str)
-                }
-                Err(_) => (
-                    Vec::new(),
-                    ModelSummary {
-                        kind: family_str.clone(),
-                        ..ModelSummary::default()
-                    },
-                    sym_dtos,
-                    family_str,
-                ),
-            }
+                .map(|a| a.svg)
+                .collect()
+        };
+        (pages, model_summary_from_normalized(&model))
+    } else {
+        let mut summary = ModelSummary::default();
+        if family_str != "unknown" {
+            summary.kind.clone_from(&family_str);
         }
-        Err(_) => (
-            Vec::new(),
-            ModelSummary::default(),
-            Vec::new(),
-            "unknown".to_string(),
-        ),
+        (Vec::new(), summary)
     };
 
     Ok(CompileResult {
@@ -399,7 +389,7 @@ fn model_summary_from_normalized(model: &crate::model::NormalizedDocument) -> Mo
             warning_count: doc.warnings.len(),
             node_count: doc.nodes.len(),
             edge_count: doc.relations.len(),
-            ..ModelSummary::default()
+            title: doc.title.clone(),
         },
         NormalizedDocument::Board(doc) => ModelSummary {
             kind: "board".to_string(),
