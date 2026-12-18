@@ -123,6 +123,7 @@ pub fn resolve_sequence_theme_preset(spec: &str) -> Result<SequenceThemePreset, 
         "cyborg" => Ok(SequenceThemePreset {
             name: "cyborg",
             style: SequenceStyle {
+                background_color: Some("#060606".to_string()),
                 arrow_color: "#2a9fd6".to_string(),
                 lifeline_border_color: "#2a9fd6".to_string(),
                 participant_background_color: "#060606".to_string(),
@@ -222,12 +223,13 @@ pub fn resolve_sequence_theme_preset(spec: &str) -> Result<SequenceThemePreset, 
         "reddress-darkblue" => Ok(SequenceThemePreset {
             name: "reddress-darkblue",
             style: SequenceStyle {
-                arrow_color: "#cc0000".to_string(),
-                lifeline_border_color: "#cc0000".to_string(),
+                background_color: Some("#0f1f38".to_string()),
+                arrow_color: "#ffffff".to_string(),
+                lifeline_border_color: "#ff6262".to_string(),
                 participant_background_color: "#1b2a4a".to_string(),
-                participant_border_color: "#cc0000".to_string(),
+                participant_border_color: "#ff6262".to_string(),
                 note_background_color: "#0f1f38".to_string(),
-                note_border_color: "#cc0000".to_string(),
+                note_border_color: "#ff6262".to_string(),
                 group_background_color: "#152240".to_string(),
                 group_border_color: "#3d5a8a".to_string(),
                 ..SequenceStyle::default()
