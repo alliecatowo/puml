@@ -211,26 +211,77 @@ deactivate Bob
 @enduml"#,
     );
 
-    assert!(
-        svg.contains("class=\"sequence-activation\" data-participant=\"Bob\" x=\"151\""),
-        "Bob activation bar should render around the lifeline"
-    );
-    assert!(
-        svg.contains("x1=\"56\" y1=\"80\" x2=\"151\" y2=\"80\""),
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let attr_i32 = |node: roxmltree::Node<'_, '_>, name: &str| -> i32 {
+        node.attribute(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or_else(|| panic!("missing integer attr {name}"))
+    };
+
+    let bob_bar = doc
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("rect")
+                && n.attribute("class") == Some("sequence-activation")
+                && n.attribute("data-participant") == Some("Bob")
+        })
+        .expect("Bob activation bar should render around the lifeline");
+    let carol_bar = doc
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("rect")
+                && n.attribute("class") == Some("sequence-activation")
+                && n.attribute("data-participant") == Some("Carol")
+        })
+        .expect("Carol activation bar should render around the lifeline");
+
+    let bob_left = attr_i32(bob_bar, "x");
+    let bob_right = bob_left + attr_i32(bob_bar, "width");
+    let carol_left = attr_i32(carol_bar, "x");
+
+    let alice_cx = doc
+        .descendants()
+        .find(|n| n.has_tag_name("text") && n.text() == Some("Alice"))
+        .map(|n| attr_i32(n, "x"))
+        .expect("Alice participant label should exist");
+
+    let horizontal_lines: Vec<(i32, i32, i32)> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("line"))
+        .filter_map(|n| {
+            let y1 = attr_i32(n, "y1");
+            let y2 = attr_i32(n, "y2");
+            (y1 == y2).then(|| (attr_i32(n, "x1"), attr_i32(n, "x2"), y1))
+        })
+        .collect();
+
+    assert_eq!(horizontal_lines.len(), 4, "expected 4 message arrows");
+    assert_eq!(
+        (horizontal_lines[0].0, horizontal_lines[0].1),
+        (alice_cx, bob_left),
         "incoming call should stop at Bob's left activation edge"
     );
-    assert!(
-        svg.contains("x1=\"161\" y1=\"108\" x2=\"251\" y2=\"108\""),
+    assert_eq!(
+        (horizontal_lines[1].0, horizontal_lines[1].1),
+        (bob_right, carol_left),
         "active Bob should send from its right activation edge"
     );
-    assert!(
-        svg.contains("x1=\"251\" y1=\"136\" x2=\"161\" y2=\"136\""),
+    assert_eq!(
+        (horizontal_lines[2].0, horizontal_lines[2].1),
+        (carol_left, bob_right),
         "return to active Bob should land on its right activation edge"
     );
-    assert!(
-        svg.contains("x1=\"151\" y1=\"164\" x2=\"56\" y2=\"164\""),
+    assert_eq!(
+        (horizontal_lines[3].0, horizontal_lines[3].1),
+        (bob_left, alice_cx),
         "active Bob should reply from its left activation edge"
     );
+    for pair in horizontal_lines.windows(2) {
+        assert!(
+            pair[1].2 > pair[0].2,
+            "message rows should advance downward"
+        );
+    }
 }
 
 /// `skinparam lifelineStrategy solid` is accepted as the default (noop) value.
@@ -304,22 +355,24 @@ Bob --> Alice: done
 @enduml"#,
     );
 
-    let group_rect_ix = svg
-        .find("<rect x=\"16\" y=\"156\"")
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let group_rect = doc
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("rect")
+                && n.attribute("fill") == Some("#fafafa")
+                && n.attribute("stroke") == Some("#666")
+        })
         .expect("expected par group frame rect");
-    let group_tail = &svg[group_rect_ix..];
-    let height_attr_ix = group_tail
-        .find("height=\"")
-        .expect("expected group frame height attribute");
-    let height_start = group_rect_ix + height_attr_ix + "height=\"".len();
-    let height_end = svg[height_start..]
-        .find('"')
-        .map(|ix| height_start + ix)
-        .expect("expected closing quote for group frame height");
-    let group_height: i32 = svg[height_start..height_end]
-        .parse()
+    let group_y: i32 = group_rect
+        .attribute("y")
+        .and_then(|v| v.parse().ok())
+        .expect("expected integer group y");
+    let group_height: i32 = group_rect
+        .attribute("height")
+        .and_then(|v| v.parse().ok())
         .expect("expected integer group frame height");
-    let group_bottom = 156 + group_height;
+    let group_bottom = group_y + group_height;
 
     let done_line_ix = svg
         .find("done</text>")
@@ -477,47 +530,60 @@ Alice -> Bob2: greet late participant
 Bob2 --> Alice: reply
 @enduml"#,
     );
-    // Alice and Bob header boxes appear at y=16 (the top margin).
-    // Bob2's box must appear at a larger y (below the first message row).
-    // We extract the y-attribute of the rect whose width=80 (participant box width)
-    // and check that the one for Bob2 is not at the same y as Alice.
 
-    let mut alice_y: Option<i32> = None;
-    let mut bob2_y: Option<i32> = None;
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let attr_i32 = |node: roxmltree::Node<'_, '_>, name: &str| -> i32 {
+        node.attribute(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or_else(|| panic!("missing integer attr {name}"))
+    };
 
-    // Collect all rect x/y pairs with width=80.
-    let mut search = svg.as_str();
-    while let Some(rect_pos) = search.find("<rect ") {
-        let tail = &search[rect_pos..];
-        // Only consider participant boxes (width="80")
-        if let Some(w_pos) = tail.find("width=\"80\"") {
-            let snippet = &tail[..w_pos + 15];
-            if let (Some(x_pos), Some(y_pos)) = (snippet.rfind("x=\""), snippet.rfind("y=\"")) {
-                let x_start = x_pos + 3;
-                let x_end = snippet[x_start..].find('"').map(|i| x_start + i);
-                let y_start = y_pos + 3;
-                let y_end = snippet[y_start..].find('"').map(|i| y_start + i);
-                if let (Some(xe), Some(ye)) = (x_end, y_end) {
-                    let x_val: i32 = snippet[x_start..xe].parse().unwrap_or(-1);
-                    let y_val: i32 = snippet[y_start..ye].parse().unwrap_or(-1);
-                    // Alice is at x=16, Bob at x=116, Bob2 at x=216.
-                    if x_val == 16 && alice_y.is_none() {
-                        alice_y = Some(y_val);
-                    } else if x_val == 216 && bob2_y.is_none() {
-                        bob2_y = Some(y_val);
-                    }
-                }
+    let boxes_for = |label: &str| -> Vec<(i32, i32, i32)> {
+        let mut results = Vec::new();
+        let children: Vec<_> = doc
+            .root_element()
+            .children()
+            .filter(|n| n.is_element())
+            .collect();
+        for pair in children.windows(2) {
+            if pair[0].has_tag_name("rect")
+                && pair[0].attribute("fill") == Some("#f6f6f6")
+                && pair[1].has_tag_name("text")
+                && pair[1].text() == Some(label)
+            {
+                results.push((
+                    attr_i32(pair[0], "x"),
+                    attr_i32(pair[0], "y"),
+                    attr_i32(pair[0], "width"),
+                ));
             }
         }
-        search = &search[rect_pos + 1..];
-    }
+        results
+    };
 
-    let alice_y = alice_y.expect("expected to find Alice participant box");
-    let bob2_y = bob2_y.expect("expected to find Bob2 participant box");
+    let alice_boxes = boxes_for("Alice");
+    let bob2_boxes = boxes_for("Bob2");
+    assert!(
+        !alice_boxes.is_empty(),
+        "expected to find Alice participant box"
+    );
+    assert!(
+        !bob2_boxes.is_empty(),
+        "expected to find Bob2 participant box"
+    );
+
+    let alice_y = alice_boxes[0].1;
+    let bob2_y = bob2_boxes[0].1;
     assert!(
         bob2_y > alice_y,
         "Bob2 box (y={bob2_y}) should appear below Alice box (y={alice_y}) when created mid-flow"
     );
+    if bob2_boxes.len() >= 2 {
+        assert_eq!(
+            bob2_boxes[0].2, bob2_boxes[1].2,
+            "mid-flow created Bob2 header box should match its footbox width"
+        );
+    }
 }
 
 /// `create X` lifeline starts at the creation row, not at the top header band.
@@ -531,25 +597,41 @@ Alice -> Bob2: greet
 Bob2 --> Alice: reply
 @enduml"#,
     );
-    // Bob2's lifeline is the vertical dashed line at x=256 (post-density-retune slot).
-    // It should start below the participant_top + participant_height zone.
-    // The standard lifeline start for Alice/Bob would be y=48 (16+32).
-    // Bob2's lifeline starts after the creation row, not at the top.
-    let svg_lower = svg.to_ascii_lowercase();
-    // Ensure Bob2 still has a lifeline (dashed line at x=256).
+
+    let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let attr_i32 = |node: roxmltree::Node<'_, '_>, name: &str| -> i32 {
+        node.attribute(name)
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or_else(|| panic!("missing integer attr {name}"))
+    };
+
+    let text_x = |label: &str| -> i32 {
+        doc.descendants()
+            .find(|n| n.has_tag_name("text") && n.text() == Some(label))
+            .map(|n| attr_i32(n, "x"))
+            .unwrap_or_else(|| panic!("missing text label {label}"))
+    };
+
+    let alice_x = text_x("Alice");
+    let bob2_x = text_x("Bob2");
+
+    let lifeline_y1 = |cx: i32| -> Option<i32> {
+        doc.descendants()
+            .find(|n| {
+                n.has_tag_name("line")
+                    && n.attribute("stroke-dasharray").is_some()
+                    && n.attribute("x1") == Some(&cx.to_string())
+                    && n.attribute("x2") == Some(&cx.to_string())
+            })
+            .map(|n| attr_i32(n, "y1"))
+    };
+
+    let alice_y1 = lifeline_y1(alice_x).expect("Alice should have a dashed lifeline");
+    let bob2_y1 = lifeline_y1(bob2_x).expect("Bob2 should have a dashed lifeline");
     assert!(
-        svg.contains("x1=\"256\"") && svg.contains("stroke-dasharray"),
-        "Bob2 should have a dashed lifeline"
+        bob2_y1 > alice_y1,
+        "Bob2 lifeline y1 ({bob2_y1}) should start below top header lifeline y1 ({alice_y1})"
     );
-    // The lifeline line starting at y=48 should NOT be present for x=256
-    // (that would mean Bob2's lifeline started from the top header row).
-    let top_lifeline = "x1=\"256\" y1=\"48\"";
-    assert!(
-        !svg.contains(top_lifeline),
-        "Bob2 lifeline should not start from the top header row (y=48)"
-    );
-    // Suppress the unused variable warning for svg_lower.
-    let _ = svg_lower;
 }
 
 /// Creating a participant twice in sequence (create, then create again after

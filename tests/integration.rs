@@ -74,9 +74,20 @@ fn png_output_writes_valid_png_with_default_dpi_dimensions_matching_svg_viewbox(
         w > 0 && h > 0,
         "PNG should have non-zero dimensions, got {w}x{h}"
     );
-    assert!(
-        w >= h,
-        "sequence diagram PNG should be landscape-ish, got {w}x{h}"
+    let svg = puml::render_source_to_svg(&fs::read_to_string(&input).unwrap())
+        .expect("svg render should succeed");
+    let svg_doc = roxmltree::Document::parse(&svg).expect("valid SVG");
+    let vb: Vec<u32> = svg_doc
+        .root_element()
+        .attribute("viewBox")
+        .expect("svg should have viewBox")
+        .split_whitespace()
+        .map(|part| part.parse::<u32>().expect("numeric viewBox component"))
+        .collect();
+    assert_eq!(
+        (w, h),
+        (vb[2], vb[3]),
+        "default-DPI PNG dimensions should match SVG viewBox"
     );
 }
 

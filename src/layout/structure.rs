@@ -21,12 +21,12 @@ pub(super) fn push_structure_line(
     pixels: Option<i32>,
     event_rows: &mut i32,
     events_top: i32,
-    centers_by_id: &BTreeMap<String, i32>,
+    bounds_by_id: &BTreeMap<String, (i32, i32)>,
     options: &LayoutOptions,
     structures: &mut Vec<StructureLine>,
 ) {
     let y = events_top + (*event_rows * options.message_row_height);
-    let (x1, x2) = structure_bounds(centers_by_id, options);
+    let (x1, x2) = structure_bounds(bounds_by_id, label.as_deref(), options);
     structures.push(StructureLine {
         kind,
         y,

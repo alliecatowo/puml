@@ -51,6 +51,7 @@ pub(super) fn handle_create_event(
     created_participants: &std::collections::BTreeSet<String>,
     created_display_lines: &BTreeMap<String, (Vec<String>, ParticipantRole)>,
     centers_by_id: &BTreeMap<String, i32>,
+    bounds_by_id: &BTreeMap<String, (i32, i32)>,
     options: &LayoutOptions,
     events_top: i32,
     event_rows: &mut i32,
@@ -75,7 +76,11 @@ pub(super) fn handle_create_event(
 
     if created_participants.contains(id) {
         // Mid-flow created participant: also render the header box at this row.
-        let participant_x = x - options.participant_width / 2;
+        let width = bounds_by_id
+            .get(id)
+            .map(|(left, right)| right - left)
+            .unwrap_or(options.participant_width);
+        let participant_x = x - width / 2;
         let (display_lines, role) = created_display_lines
             .get(id)
             .cloned()
@@ -86,7 +91,7 @@ pub(super) fn handle_create_event(
             role,
             x: participant_x,
             y,
-            width: options.participant_width,
+            width,
             height: participant_height,
         });
         *event_rows += row_units_for_height(participant_height, options.message_row_height);
