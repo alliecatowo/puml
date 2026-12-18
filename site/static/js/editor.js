@@ -14,6 +14,7 @@ import { tags as t } from '@lezer/highlight';
 import { pumlLanguage } from './puml-lang.js';
 import { loadManifest, siteBaseUrl, assetUrl } from './manifest.js';
 import { WasmRenderer, diagnosticLabel } from './wasm-renderer.js';
+import { PreviewViewportController } from './preview-viewport.js';
 
 // ---------------------------------------------------------------------------
 // !include pre-processor
@@ -193,6 +194,7 @@ let view;
 let engine;
 let manifest;
 let base;
+let previewViewport;
 const langCompartment = new Compartment();
 
 // Track the source of the currently-selected example so that Reset can restore
@@ -219,6 +221,22 @@ function cancelPendingExample() {
 async function init() {
   base = siteBaseUrl();
   engine = new WasmRenderer(base);
+  const previewPane = document.getElementById('preview-pane');
+  const previewHost = document.getElementById('preview-host');
+  if (previewPane && previewHost) {
+    previewViewport = new PreviewViewportController({
+      pane: previewPane,
+      viewport: document.getElementById('preview-viewport'),
+      host: previewHost,
+      zoomInBtn: document.getElementById('zoom-in-btn'),
+      zoomOutBtn: document.getElementById('zoom-out-btn'),
+      fitBtn: document.getElementById('zoom-fit-btn'),
+      actualBtn: document.getElementById('zoom-actual-btn'),
+      resetBtn: document.getElementById('preview-reset-btn'),
+      expandBtn: document.getElementById('preview-expand-btn'),
+      readout: document.getElementById('zoom-readout'),
+    });
+  }
   setStatus('preview', 'Renderer: loading WASM…', 'warn');
 
   // Load the example picker manifest in parallel with the WASM init.
@@ -282,8 +300,33 @@ async function init() {
   });
 
   document.getElementById('render-btn').addEventListener('click', render);
-  document.getElementById('page-picker').addEventListener('change', showCurrentPage);
+  document.getElementById('page-picker').addEventListener('change', () => {
+    const picker = document.getElementById('page-picker');
+    const nextIndex = Math.max(0, picker.selectedIndex);
+    const changed = nextIndex !== currentPageIndex;
+    currentPageIndex = nextIndex;
+    showCurrentPage({ reframe: changed });
+  });
   document.getElementById('download-btn').addEventListener('click', downloadSvg);
+  const sourceJump = document.getElementById('source-jump-link');
+  if (sourceJump) {
+    sourceJump.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (previewViewport?.isExpanded()) {
+        previewViewport.setExpanded(false, { restoreFocus: false });
+      }
+      const sourcePane = document.getElementById('source-pane');
+      const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      sourcePane?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+      if (view?.contentDOM) {
+        view.contentDOM.focus({ preventScroll: true });
+      } else if (view) {
+        view.focus();
+      } else {
+        sourcePane?.focus({ preventScroll: true });
+      }
+    });
+  }
   const frontendPicker = document.getElementById('frontend-picker');
   if (frontendPicker) {
     const savedFrontend = readSetting(FRONTEND_STORAGE_KEY);
@@ -388,7 +431,9 @@ async function openExampleById(id) {
     if (revision !== exampleRevision) return;
     examplePending = false;
     currentExampleId = id;
+    currentPageIndex = 0;
     document.getElementById('page-picker').selectedIndex = 0;
+    previewViewport?.requestReframe();
     // Record source so Reset can restore the example (bug 2).
     currentExampleSource = text;
     setSource(text);
@@ -454,7 +499,7 @@ async function render() {
     if (includeErrors.length) {
       setStatus('preview', 'Incomplete preview. Check include diagnostics.', 'warn');
     } else {
-      previewDownloadReady = Boolean(previewHost.querySelector('svg'));
+      previewDownloadReady = Boolean(previewPages.length && previewHost.querySelector('#preview-stage > svg'));
       updateDownloadAvailability();
       setStatus('preview', statusMsg, 'ok');
     }
@@ -474,20 +519,28 @@ async function render() {
         { severity: 'warn', message: 'Some !include paths could not be resolved by the browser pre-processor. Try an absolute URL (https://…) or paste the content inline.' },
       ];
       const partialSvgs = result.svgs?.length ? result.svgs : [];
-      previewHost.innerHTML = partialSvgs.length ? partialSvgs.join('\n') : `
-        <div class="preview-placeholder">
-          <span class="pill">partial render</span>
-          <p>Some includes could not be fetched. See the diagnostics panel for details.</p>
-        </div>`;
+      if (partialSvgs.length) {
+        if (previewViewport) {
+          previewViewport.mountSvg(partialSvgs[0], { reframe: false });
+        } else {
+          previewHost.innerHTML = partialSvgs.join('\n');
+        }
+      } else {
+        showPreviewPlaceholder(`
+          <div class="preview-placeholder">
+            <span class="pill">partial render</span>
+            <p>Some includes could not be fetched. See the diagnostics panel for details.</p>
+          </div>`);
+      }
       setStatus('preview', 'Some includes unresolved — see diagnostics.', 'warn');
       showDiagnosticsPanel(allDiags);
       showIncludePill(includeCount, includeErrors);
     } else {
-      previewHost.innerHTML = `
+      showPreviewPlaceholder(`
         <div class="preview-placeholder">
           <span class="pill">render error</span>
           <p>${escapeHtml(diagnosticLabel(diag))}</p>
-        </div>`;
+        </div>`);
       setStatus('preview', diag?.line ? `Render error at line ${diag.line}.` : 'Render error.', 'bad');
       showDiagnosticsPanel([...includeDiags, ...(result.diagnostics || [])]);
       showIncludePill(includeCount, includeErrors);
@@ -497,38 +550,56 @@ async function render() {
 
 // Keep a single SVG in the DOM. Pages can reuse IDs for markers and filters.
 let previewPages = [];
+let currentPageIndex = 0;
+
+function showPreviewPlaceholder(html) {
+  if (previewViewport) {
+    previewViewport.showPlaceholder(html);
+  } else {
+    const host = document.getElementById('preview-host');
+    if (host) host.innerHTML = html;
+  }
+}
 
 function setPreviewPages(pages) {
   const picker = document.getElementById('page-picker');
-  const previous = picker.selectedIndex;
   previewPages = pages;
   picker.hidden = pages.length < 2;
   picker.disabled = picker.hidden;
   picker.replaceChildren(...pages.map((_, index) =>
     new Option(`Page ${index + 1} of ${pages.length}`, String(index + 1))));
   if (pages.length) {
-    picker.selectedIndex = Math.max(0, Math.min(previous, pages.length - 1));
-    showCurrentPage();
+    const nextIndex = Math.max(0, Math.min(currentPageIndex, pages.length - 1));
+    const pageChanged = nextIndex !== currentPageIndex;
+    currentPageIndex = nextIndex;
+    picker.selectedIndex = nextIndex;
+    showCurrentPage({ reframe: pageChanged });
   }
 }
 
-function showCurrentPage() {
-  const index = document.getElementById('page-picker').selectedIndex;
-  const host = document.getElementById('preview-host');
-  host.innerHTML = previewPages[index];
-  host.scrollTo(0, 0);
+function showCurrentPage({ reframe = false } = {}) {
+  const index = Math.max(0, document.getElementById('page-picker').selectedIndex);
+  const svgMarkup = previewPages[index];
+  if (!svgMarkup) return;
+  if (previewViewport) {
+    previewViewport.mountSvg(svgMarkup, reframe ? { reframe: true } : undefined);
+  } else {
+    const host = document.getElementById('preview-host');
+    host.innerHTML = svgMarkup;
+    host.scrollTo(0, 0);
+  }
 }
 
 function downloadSvg() {
   // The editor's keyboard shortcut also reaches this handler.
   if (document.getElementById('download-btn').disabled) return;
-  const host = document.getElementById('preview-host');
-  const svg = host.querySelector('svg');
-  if (!svg) {
+  const index = Math.max(0, document.getElementById('page-picker').selectedIndex);
+  const svgMarkup = previewPages[index];
+  if (!svgMarkup) {
     setStatus('preview', 'Nothing to download yet.', 'warn', true);
     return;
   }
-  const blob = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' });
+  const blob = new Blob([svgMarkup], { type: 'image/svg+xml' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -675,13 +746,10 @@ init().catch((err) => {
   setStatus('editor', `Editor failed to start: ${err.message || err}`, 'bad');
   // Also surface in the preview pane so users see something went wrong even
   // if they don't notice the status bar.
-  const host = document.getElementById('preview-host');
-  if (host) {
-    host.innerHTML = `
-      <div class="preview-placeholder">
-        <span class="pill">startup error</span>
-        <p>${escapeHtml(err.message || String(err))}</p>
-      </div>`;
-  }
+  showPreviewPlaceholder(`
+    <div class="preview-placeholder">
+      <span class="pill">startup error</span>
+      <p>${escapeHtml(err.message || String(err))}</p>
+    </div>`);
   console.error(err);
 });

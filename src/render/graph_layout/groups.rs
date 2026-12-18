@@ -23,10 +23,10 @@ pub(super) fn compute_group_bounds(
     let node_by_id: BTreeMap<&str, &NodeSize> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
 
     let pad = options.group_padding;
-    // label_reserve must match PKG_TAB_HEIGHT used by the component renderer.
-    // Using the same constant ensures group_bounds.gy accurately reflects the
-    // rendered frame top so the package-header avoidance check fires correctly.
-    let label_reserve = PKG_TAB_HEIGHT as f64;
+    // label_reserve defaults to PKG_TAB_HEIGHT (40 px) for component/deployment
+    // frames and can be overridden (e.g. 52 px for class package tab+gap) so
+    // group_bounds.gy matches the rendered frame top exactly.
+    let label_reserve = options.group_label_reserve.unwrap_or(PKG_TAB_HEIGHT as f64);
 
     let mut bounds: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
     for (group_id, children) in &children_by_group {

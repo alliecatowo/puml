@@ -7,6 +7,7 @@ pub(super) fn minimise_crossings(
     edges: &[EdgeSpec],
     ranks: &BTreeMap<String, usize>,
     max_iters: usize,
+    cluster_groups_within_rank: bool,
 ) -> BTreeMap<usize, Vec<String>> {
     // Group nodes by rank, initial order = declaration order (stable)
     let mut rank_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -118,30 +119,41 @@ pub(super) fn minimise_crossings(
         }
     }
 
-    let has_nested_groups = nodes
-        .iter()
-        .any(|n| n.parent.as_deref().is_some_and(|p| p.contains("::")));
-    if has_nested_groups {
-        let node_scopes: BTreeMap<&str, Vec<&str>> = nodes
+    if cluster_groups_within_rank {
+        let parent_by_id: BTreeMap<&str, Option<&str>> = nodes
             .iter()
-            .map(|n| {
-                let segs = n
-                    .parent
-                    .as_deref()
-                    .map(|p| p.split("::").filter(|s| !s.is_empty()).collect())
-                    .unwrap_or_default();
-                (n.id.as_str(), segs)
-            })
+            .map(|n| (n.id.as_str(), n.parent.as_deref()))
             .collect();
-        for ids in rank_order.values_mut() {
-            if ids.len() > 1 {
-                let indexed: Vec<(String, usize)> = ids
-                    .drain(..)
-                    .enumerate()
-                    .map(|(pos, id)| (id, pos))
-                    .collect();
-                let ordered = group_rank_by_scope(indexed, &node_scopes, 0);
-                *ids = ordered.into_iter().map(|(id, _)| id).collect();
+        for cur in rank_order.values_mut() {
+            cluster_rank_by_parent_tree(cur, &parent_by_id);
+        }
+        // Constrained adjacent-transposition refinement: allow swaps ONLY
+        // between adjacent nodes sharing the exact same parent group so
+        // internal group ordering stays crossing-minimal without ever
+        // interleaving distinct packages.
+        let mut improved_grouped = true;
+        while improved_grouped {
+            improved_grouped = false;
+            for r in 0..=max_rank {
+                let order_len = rank_order.get(&r).map(|v| v.len()).unwrap_or(0);
+                for i in 0..order_len.saturating_sub(1) {
+                    let same_parent = rank_order.get(&r).is_some_and(|cur| {
+                        parent_by_id.get(cur[i].as_str()) == parent_by_id.get(cur[i + 1].as_str())
+                    });
+                    if !same_parent {
+                        continue;
+                    }
+                    let before = crossings_for_rank(&rank_order, &below_neighbors, r);
+                    if let Some(cur) = rank_order.get_mut(&r) {
+                        cur.swap(i, i + 1);
+                    }
+                    let after = crossings_for_rank(&rank_order, &below_neighbors, r);
+                    if after < before {
+                        improved_grouped = true;
+                    } else if let Some(cur) = rank_order.get_mut(&r) {
+                        cur.swap(i, i + 1);
+                    }
+                }
             }
         }
     }
@@ -149,91 +161,155 @@ pub(super) fn minimise_crossings(
     rank_order
 }
 
-/// Recursively partition a rank's crossing-minimized node sequence by scope
-/// path component at `depth`, ordering sibling buckets by
-/// `(mean_pos, min_pos, scope_key)` so nodes inside the same hierarchical
-/// container remain contiguous on each rank.
-fn group_rank_by_scope(
-    entries: Vec<(String, usize)>,
-    node_scopes: &BTreeMap<&str, Vec<&str>>,
-    depth: usize,
-) -> Vec<(String, usize)> {
-    if entries.len() <= 1 {
-        return entries;
+/// Reorder a single rank so nodes sharing any ancestor or direct `parent`
+/// group (`::`-delimited scope path) appear contiguously, while ordering
+/// groups and their internal members by their crossing-minimized mean rank
+/// position. Ungrouped nodes (`parent == None`) stay as singleton leaves at
+/// their relative rank position.
+fn cluster_rank_by_parent_tree(cur: &mut Vec<String>, parent_by_id: &BTreeMap<&str, Option<&str>>) {
+    if cur.len() <= 2 {
+        return;
     }
-    let any_deeper = entries.iter().any(|(id, _)| {
-        node_scopes
-            .get(id.as_str())
-            .is_some_and(|segs| depth < segs.len())
-    });
-    if !any_deeper {
-        return entries;
+    let grouped_count = cur
+        .iter()
+        .filter(|id| parent_by_id.get(id.as_str()).and_then(|p| *p).is_some())
+        .count();
+    if grouped_count < 2 {
+        return;
     }
 
-    let mut scoped_buckets: BTreeMap<&str, Vec<(String, usize)>> = BTreeMap::new();
-    let mut direct_singletons: Vec<(String, usize)> = Vec::new();
-    for (id, pos) in entries {
-        let seg = node_scopes
-            .get(id.as_str())
-            .and_then(|segs| segs.get(depth).copied());
-        if let Some(key) = seg {
-            scoped_buckets.entry(key).or_default().push((id, pos));
-        } else {
-            direct_singletons.push((id, pos));
+    enum ClusterNode {
+        Leaf {
+            id: String,
+            pos: usize,
+        },
+        Group {
+            key: String,
+            children: BTreeMap<String, ClusterNode>,
+            leaves: Vec<(usize, String)>,
+        },
+    }
+
+    impl ClusterNode {
+        fn insert(&mut self, scope: &[&str], id: String, pos: usize) {
+            let ClusterNode::Group {
+                children, leaves, ..
+            } = self
+            else {
+                return;
+            };
+            if let Some((&head, tail)) = scope.split_first() {
+                let entry =
+                    children
+                        .entry(head.to_string())
+                        .or_insert_with(|| ClusterNode::Group {
+                            key: head.to_string(),
+                            children: BTreeMap::new(),
+                            leaves: Vec::new(),
+                        });
+                entry.insert(tail, id, pos);
+            } else {
+                leaves.push((pos, id));
+            }
+        }
+
+        fn stats(&self) -> (usize, usize, usize, &str) {
+            match self {
+                Self::Leaf { id, pos } => (*pos, 1, *pos, id.as_str()),
+                Self::Group {
+                    key,
+                    children,
+                    leaves,
+                } => {
+                    let mut sum = 0usize;
+                    let mut count = 0usize;
+                    let mut min_pos = usize::MAX;
+                    for &(p, _) in leaves {
+                        sum += p;
+                        count += 1;
+                        min_pos = min_pos.min(p);
+                    }
+                    for child in children.values() {
+                        let (cs, cc, cm, _) = child.stats();
+                        sum += cs;
+                        count += cc;
+                        min_pos = min_pos.min(cm);
+                    }
+                    (sum, count.max(1), min_pos, key.as_str())
+                }
+            }
+        }
+
+        fn flatten(self, out: &mut Vec<String>) {
+            match self {
+                Self::Leaf { id, .. } => out.push(id),
+                Self::Group {
+                    children, leaves, ..
+                } => {
+                    let mut items: Vec<ClusterNode> = children.into_values().collect();
+                    for (pos, id) in leaves {
+                        items.push(ClusterNode::Leaf { id, pos });
+                    }
+                    items.sort_by(|a, b| {
+                        let (sa, ca, ma, ka) = a.stats();
+                        let (sb, cb, mb, kb) = b.stats();
+                        let mean_a = (sa as f64) / (ca as f64);
+                        let mean_b = (sb as f64) / (cb as f64);
+                        mean_a
+                            .partial_cmp(&mean_b)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| ma.cmp(&mb))
+                            .then_with(|| ka.cmp(kb))
+                    });
+                    for item in items {
+                        item.flatten(out);
+                    }
+                }
+            }
         }
     }
 
-    struct Bucket<'a> {
-        scope_key: &'a str,
-        sum_pos: u128,
-        count: u128,
-        min_pos: usize,
-        items: Vec<(String, usize)>,
-        recurse: bool,
-    }
-
-    let mut buckets: Vec<Bucket<'_>> =
-        Vec::with_capacity(scoped_buckets.len() + direct_singletons.len());
-    for (scope_key, items) in scoped_buckets {
-        let sum_pos: u128 = items.iter().map(|(_, p)| *p as u128).sum();
-        let count = items.len() as u128;
-        let min_pos = items.iter().map(|(_, p)| *p).min().unwrap_or(0);
-        buckets.push(Bucket {
-            scope_key,
-            sum_pos,
-            count,
-            min_pos,
-            items,
-            recurse: true,
+    let mut root_items: Vec<ClusterNode> = Vec::new();
+    let mut top_groups: BTreeMap<String, ClusterNode> = BTreeMap::new();
+    for (pos, id) in cur.iter().enumerate() {
+        if let Some(parent) = parent_by_id.get(id.as_str()).and_then(|p| *p) {
+            let parts: Vec<&str> = parent.split("::").filter(|p| !p.is_empty()).collect();
+            if let Some((&head, tail)) = parts.split_first() {
+                let entry =
+                    top_groups
+                        .entry(head.to_string())
+                        .or_insert_with(|| ClusterNode::Group {
+                            key: head.to_string(),
+                            children: BTreeMap::new(),
+                            leaves: Vec::new(),
+                        });
+                entry.insert(tail, id.clone(), pos);
+                continue;
+            }
+        }
+        root_items.push(ClusterNode::Leaf {
+            id: id.clone(),
+            pos,
         });
     }
-    for (id, pos) in direct_singletons {
-        buckets.push(Bucket {
-            scope_key: "",
-            sum_pos: pos as u128,
-            count: 1,
-            min_pos: pos,
-            items: vec![(id, pos)],
-            recurse: false,
-        });
-    }
-
-    buckets.sort_by(|a, b| {
-        (a.sum_pos * b.count)
-            .cmp(&(b.sum_pos * a.count))
-            .then_with(|| a.min_pos.cmp(&b.min_pos))
-            .then_with(|| a.scope_key.cmp(b.scope_key))
+    root_items.extend(top_groups.into_values());
+    root_items.sort_by(|a, b| {
+        let (sa, ca, ma, ka) = a.stats();
+        let (sb, cb, mb, kb) = b.stats();
+        let mean_a = (sa as f64) / (ca as f64);
+        let mean_b = (sb as f64) / (cb as f64);
+        mean_a
+            .partial_cmp(&mean_b)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| ma.cmp(&mb))
+            .then_with(|| ka.cmp(kb))
     });
 
-    let mut result = Vec::new();
-    for bucket in buckets {
-        if bucket.recurse {
-            result.extend(group_rank_by_scope(bucket.items, node_scopes, depth + 1));
-        } else {
-            result.extend(bucket.items);
-        }
+    let mut clustered = Vec::with_capacity(cur.len());
+    for item in root_items {
+        item.flatten(&mut clustered);
     }
-    result
+    *cur = clustered;
 }
 
 /// Count edge crossings touching rank `r`: bilayer(r-1, r) + bilayer(r, r+1).
