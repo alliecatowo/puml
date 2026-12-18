@@ -80,6 +80,19 @@ download_stdout() {
   fi
 }
 
+# Print the hash for exactly <name> from a SHA256SUMS file (LF or CRLF).
+# Usage: expected_hash_for <sums-file> <name>
+expected_hash_for() {
+  # Also tolerate a leading UTF-8 BOM (Windows PowerShell Out-File).
+  # Byte-level match (LC_ALL=C) against a BOM built by POSIX printf, so it
+  # works the same under mawk, gawk and BSD awk.
+  _bom="$(printf '\357\273\277')"
+  tr -d '\r' < "$1" | LC_ALL=C awk -v name="$2" -v bom="$_bom" '
+    NR == 1 && index($0, bom) == 1 { $0 = substr($0, length(bom) + 1) }
+    { f = $2; sub(/^\*/, "", f) }
+    NF == 2 && f == name { print $1; exit }'
+}
+
 # ── Platform detection ───────────────────────────────────────────────────────
 detect_platform() {
   _os="$(uname -s)"
@@ -244,7 +257,7 @@ main() {
 
   say "Verifying SHA-256 checksum..."
   # Extract the expected hash for our archive only (avoid failures from missing files)
-  EXPECTED_HASH="$(grep " ${ARCHIVE_NAME}$" "${TMP_DIR}/SHA256SUMS" | awk '{print $1}')"
+  EXPECTED_HASH="$(expected_hash_for "${TMP_DIR}/SHA256SUMS" "${ARCHIVE_NAME}")"
   [ -n "$EXPECTED_HASH" ] || err "checksum entry for ${ARCHIVE_NAME} not found in SHA256SUMS"
 
   if have_cmd sha256sum; then
@@ -368,4 +381,6 @@ with zipfile.ZipFile('${TMP_DIR}/${ARCHIVE_NAME}') as z:
   say "  puml --format png hello.puml"
 }
 
-main "$@"
+if [ -z "${PUML_INSTALL_SOURCE_ONLY:-}" ]; then
+  main "$@"
+fi

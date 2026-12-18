@@ -121,6 +121,22 @@ pub(super) fn build_render_scene(input: SceneBuildInput<'_>) -> RenderScene {
             .map(|label| edge_label_box(&edge.id, label, &route, &node_rects))
             .into_iter()
             .collect();
+        let source_anchor = anchor_for_endpoint(
+            &edge.id,
+            "source",
+            &edge.from,
+            source_point,
+            source_rect,
+            scene.nodes.get_mut(&edge.from),
+        );
+        let target_anchor = anchor_for_endpoint(
+            &edge.id,
+            "target",
+            &edge.to,
+            target_point,
+            target_rect,
+            scene.nodes.get_mut(&edge.to),
+        );
         scene.add_edge(SceneEdge {
             id: edge.id.clone(),
             from: edge.from.clone(),
@@ -130,20 +146,8 @@ pub(super) fn build_render_scene(input: SceneBuildInput<'_>) -> RenderScene {
                 .get(&edge.id)
                 .cloned()
                 .unwrap_or_default(),
-            source_anchor: anchor_for_endpoint(
-                &edge.id,
-                "source",
-                &edge.from,
-                source_point,
-                source_rect,
-            ),
-            target_anchor: anchor_for_endpoint(
-                &edge.id,
-                "target",
-                &edge.to,
-                target_point,
-                target_rect,
-            ),
+            source_anchor,
+            target_anchor,
             labels,
         });
     }
@@ -319,17 +323,58 @@ fn anchor_for_endpoint(
     node_id: &str,
     position: Point,
     node_bounds: Option<Rect>,
+    scene_node: Option<&mut SceneNode>,
 ) -> Anchor {
-    let matched_port = node_bounds.and_then(|bounds| {
-        default_node_ports(node_id, bounds)
-            .into_iter()
+    let mut matched_port = scene_node.as_ref().and_then(|node| {
+        node.node_box
+            .ports
+            .iter()
             .find(|candidate| candidate.position.distance_to(position) <= 0.5)
+            .cloned()
     });
+    if matched_port.is_none() {
+        if let Some(bounds) = node_bounds {
+            if let Some(side) = boundary_port_side(position, bounds) {
+                let fanned = Port {
+                    id: format!(
+                        "{node_id}:{}:slot_{}_{}",
+                        port_side_name(side),
+                        position.x.round() as i64,
+                        position.y.round() as i64
+                    ),
+                    node_id: node_id.to_string(),
+                    side,
+                    position,
+                };
+                if let Some(node) = scene_node {
+                    node.node_box.ports.push(fanned.clone());
+                }
+                matched_port = Some(fanned);
+            }
+        }
+    }
     Anchor {
         id: format!("{edge_id}:{role}"),
         owner_id: node_id.to_string(),
         position,
         port: matched_port,
+    }
+}
+
+fn boundary_port_side(position: Point, bounds: Rect) -> Option<PortSide> {
+    const TOL: f64 = 0.5;
+    let in_x = position.x >= bounds.min_x() - TOL && position.x <= bounds.max_x() + TOL;
+    let in_y = position.y >= bounds.min_y() - TOL && position.y <= bounds.max_y() + TOL;
+    if in_x && (position.y - bounds.min_y()).abs() <= TOL {
+        Some(PortSide::Top)
+    } else if in_x && (position.y - bounds.max_y()).abs() <= TOL {
+        Some(PortSide::Bottom)
+    } else if in_y && (position.x - bounds.min_x()).abs() <= TOL {
+        Some(PortSide::Left)
+    } else if in_y && (position.x - bounds.max_x()).abs() <= TOL {
+        Some(PortSide::Right)
+    } else {
+        None
     }
 }
 
