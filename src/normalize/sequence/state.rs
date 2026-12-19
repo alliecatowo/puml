@@ -87,8 +87,16 @@ impl SequenceNormalizeState {
             StatementKind::Footer(v) => self.common.footer(v),
             StatementKind::Caption(v) => self.common.caption(v),
             StatementKind::Legend(v) => self.common.legend(v, LegendTextMode::ParsePackedPosition),
-            StatementKind::SkinParam { key, value } => self.handle_skinparam(stmt.span, key, value),
-            StatementKind::Theme(name) => self.handle_theme(stmt.span, name)?,
+            StatementKind::SkinParam { key, value } => self.handle_skinparam_with_source(
+                stmt.span,
+                key,
+                value,
+                crate::theme::StyleSource::SkinParam,
+            ),
+            StatementKind::Theme(name) => {
+                self.handle_theme(stmt.span, name)?;
+                self.style.mark_theme_preset();
+            }
             StatementKind::Pragma(value) => self.handle_pragma(stmt.span, value),
             StatementKind::Footbox(v) => {
                 groups::mark_group_content(&mut self.group_stack);
@@ -198,6 +206,9 @@ impl SequenceNormalizeState {
         common::sort_diagnostics_by_message_and_span(&mut self.warnings);
         if let Some(mode) = self.monochrome_mode {
             apply_monochrome_to_sequence_style(&mut self.style, mode);
+            self.style
+                .sources
+                .mark_monochrome(crate::theme::StyleSource::SkinParam);
         }
         // Phase E (#1417): apply StyleBuilder rules to flat SequenceStyle fields.
         // The compat shim previously translated e.g. `sequenceDiagram { ArrowColor red }`
@@ -235,9 +246,48 @@ impl SequenceNormalizeState {
         })
     }
 
+    fn handle_skinparam_with_source(
+        &mut self,
+        span: crate::source::Span,
+        key: String,
+        value: String,
+        source: crate::theme::StyleSource,
+    ) {
+        let classified = crate::theme::classify_sequence_skinparam(&key, &value);
+        self.handle_skinparam(span, key, value);
+        if let crate::theme::SequenceSkinParamSupport::SupportedWithValue(val) = classified {
+            record_sequence_style_source(&mut self.style.sources, &val, source);
+        }
+    }
+
     pub(super) fn push_event(&mut self, span: crate::source::Span, kind: SequenceEventKind) {
         groups::mark_group_content(&mut self.group_stack);
         self.events.push(SequenceEvent { span, kind });
+    }
+}
+
+fn record_sequence_style_source(
+    sources: &mut crate::theme::SequenceStyleSources,
+    value: &crate::theme::SequenceSkinParamValue,
+    source: crate::theme::StyleSource,
+) {
+    use crate::theme::SequenceSkinParamValue as V;
+    match value {
+        V::ArrowColor(_) => sources.arrow_color = source,
+        V::LifelineBorderColor(_) => sources.lifeline_border_color = source,
+        V::ParticipantBackgroundColor(_) => sources.participant_background_color = source,
+        V::ParticipantBorderColor(_) => sources.participant_border_color = source,
+        V::ParticipantFontColor(_) => sources.participant_font_color = source,
+        V::NoteBackgroundColor(_) => sources.note_background_color = source,
+        V::NoteBorderColor(_) => sources.note_border_color = source,
+        V::GroupBackgroundColor(_) => sources.group_background_color = source,
+        V::GroupBorderColor(_) => sources.group_border_color = source,
+        V::BackgroundColor(_) => sources.background_color = source,
+        V::MessageLineColor(_) => sources.message_line_color = source,
+        V::ReferenceBackgroundColor(_) => sources.reference_background_color = source,
+        V::ReferenceBorderColor(_) => sources.reference_border_color = source,
+        V::GroupHeaderFontColor(_) => sources.group_header_font_color = source,
+        _ => {}
     }
 }
 
@@ -256,6 +306,7 @@ fn apply_style_builder_to_sequence(
     use crate::ast::style::{PName, SName};
     use crate::theme::color::resolve_css3_color_or_original;
     use crate::theme::style_builder::StyleQuery;
+    use crate::theme::StyleSource;
 
     // Resolve and CSS3-normalise a colour property from the builder.
     let color = |query: &StyleQuery, pname: PName| -> Option<String> {
@@ -267,27 +318,33 @@ fn apply_style_builder_to_sequence(
     let diagram_q = StyleQuery::tags([SName::SequenceDiagram]);
     if let Some(c) = color(&diagram_q, PName::LineColor) {
         style.arrow_color = c;
+        style.sources.arrow_color = StyleSource::StyleBlock;
     }
 
     // sequenceDiagram { participant { BackgroundColor / BorderColor / FontColor } }
     let part_q = StyleQuery::tags([SName::SequenceDiagram, SName::Participant]);
     if let Some(c) = color(&part_q, PName::BackgroundColor) {
         style.participant_background_color = c;
+        style.sources.participant_background_color = StyleSource::StyleBlock;
     }
     if let Some(c) = color(&part_q, PName::LineColor) {
         style.participant_border_color = c;
+        style.sources.participant_border_color = StyleSource::StyleBlock;
     }
     if let Some(c) = color(&part_q, PName::FontColor) {
         style.participant_font_color = Some(c);
+        style.sources.participant_font_color = StyleSource::StyleBlock;
     }
 
     // sequenceDiagram { note { BackgroundColor / BorderColor } }
     let note_q = StyleQuery::tags([SName::SequenceDiagram, SName::Note]);
     if let Some(c) = color(&note_q, PName::BackgroundColor) {
         style.note_background_color = c;
+        style.sources.note_background_color = StyleSource::StyleBlock;
     }
     if let Some(c) = color(&note_q, PName::LineColor) {
         style.note_border_color = c;
+        style.sources.note_border_color = StyleSource::StyleBlock;
     }
 }
 

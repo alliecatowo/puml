@@ -32,12 +32,17 @@ pub(super) fn render_mainframe(out: &mut String, title: &str, scene: &Scene) {
         scene.style.arrow_color
     ));
     // Title text.
+    let title_color = scene.style.message_font_color_resolved();
+    let title_attrs = scene.style.text_attrs_for_color(
+        "font-family=\"monospace\" font-size=\"12\" font-weight=\"600\"",
+        title_color,
+    );
     out.push_str(&creole_text(
         x + 8,
         y + 14,
-        "font-family=\"monospace\" font-size=\"12\" font-weight=\"600\"",
+        &title_attrs,
         title,
-        &scene.style.arrow_color,
+        title_color,
     ));
 }
 
@@ -46,9 +51,14 @@ pub(super) fn render_sequence_metadata_label(
     label: &Label,
     class_name: &str,
     attrs: &str,
-    color: &str,
     line_gap: i32,
+    style: &crate::theme::SequenceStyle,
 ) {
+    let color = if style.plantuml_palette_active() {
+        "#000000"
+    } else {
+        "#333"
+    };
     out.push_str(&format!("<g class=\"{}\">", escape_text(class_name)));
     let anchor = match label.align {
         crate::model::MetadataHAlign::Left => "start",
@@ -60,6 +70,7 @@ pub(super) fn render_sequence_metadata_label(
     } else {
         format!("{attrs} text-anchor=\"{anchor}\"")
     };
+    let attrs = style.text_attrs_for_color(&attrs, color);
     for (idx, line) in label.lines.iter().enumerate() {
         out.push_str(&creole_text(
             label.x,
@@ -94,17 +105,23 @@ pub(super) fn render_legend(out: &mut String, text: &str, scene: &Scene) {
         LegendVAlign::Bottom => scene.height - box_height - margin,
     };
 
+    let (box_fill, box_stroke, text_fill) = if scene.style.plantuml_palette_active() {
+        ("#dddddd", "#181818", "#000000")
+    } else {
+        ("#fffff0", "#aaa", "#333")
+    };
     out.push_str(&format!(
-        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" ry=\"4\" fill=\"#fffff0\" stroke=\"#aaa\" stroke-width=\"1\" opacity=\"0.9\"/>",
-        x, y, box_width, box_height
+        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"4\" ry=\"4\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\" opacity=\"0.9\"/>",
+        x, y, box_width, box_height, box_fill, box_stroke
     ));
 
     let mut ty = y + 16;
     for line in &lines {
         out.push_str(&format!(
-            "<text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"11\" fill=\"#333\">{}</text>",
+            "<text x=\"{}\" y=\"{}\" font-family=\"monospace\" font-size=\"11\" fill=\"{}\">{}</text>",
             x + 8,
             ty,
+            text_fill,
             escape_text(line)
         ));
         ty += 16;

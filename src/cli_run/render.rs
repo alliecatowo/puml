@@ -12,6 +12,7 @@ use super::{
     EXIT_INTERNAL, EXIT_IO, EXIT_VALIDATION,
 };
 use crate::cli::{Cli, OutputFormat, StyleMode};
+use puml::ast::DiagramKind;
 use puml::model::FamilyStyle;
 use puml::output::{
     render_artifact_export_content, render_artifact_output_bytes, RenderedArtifactOutput,
@@ -23,16 +24,20 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// Apply the CLI `--style` mode to the normalized model's class/component style.
+/// Apply the CLI `--style` mode to the normalized model's sequence/class/component style.
 ///
-/// When `style == StyleMode::Plantuml`, the `style_mode` field on every
-/// chrome-bearing `FamilyStyle` variant (`Class`, `Component` — which is also
-/// used by deployment diagrams) is set to `ThemeStyleMode::Plantuml`.  The
-/// renderer reads this to suppress PUML-enhanced chrome (yellow object
-/// header, type badges, UML 2.x visibility glyphs, port lugs, 3D cubes) and
-/// — once #1515/#1516 land — to pick PlantUML-tight layout density values.
-/// Phase A wiring (#1514) only plumbs the mode through; both modes still
-/// return the same `LayoutDensity` so layout is byte-identical.
+/// When `style == StyleMode::Plantuml`:
+/// - `Sequence` diagrams call `SequenceStyle::apply_plantuml_style_mode()`,
+///   mapping unset `StyleSource::Default` colors to PlantUML 1.2026.3's default
+///   sequence palette while preserving explicit `!theme`, `skinparam`,
+///   `<style>`, and monochrome overrides.
+/// - Every chrome-bearing `FamilyStyle` variant (`Class`, `Component` — which
+///   is also used by deployment diagrams) has `style_mode` set to
+///   `ThemeStyleMode::Plantuml`. When `doc.family_style` is `None`, dispatch on
+///   `doc.kind` so only class/object/usecase get `FamilyStyle::Class` and
+///   component/deployment get `FamilyStyle::Component`; other families stay `None`.
+///
+/// Layout coordinates are never mutated — only paint differs between modes.
 fn apply_style_mode(model: &mut NormalizedDocument, style: StyleMode) {
     if style == StyleMode::Puml {
         return; // default — nothing to override
@@ -50,22 +55,32 @@ fn apply_style_mode(model: &mut NormalizedDocument, style: StyleMode) {
                 // Other families don't yet carry a `style_mode` field. When
                 // they gain one, add the matching arm here.
             }
-            None => {
-                // Inject a default ClassStyle with the requested mode so the
-                // renderer picks it up even when no skinparam block was
-                // present.  Component/deployment diagrams that need the mode
-                // plumbed should already have a `Component` family_style at
-                // normalization time; if they don't, they fall back to the
-                // default `Puml` mode, matching pre-#1514 behavior.
-                let cs = puml::theme::ClassStyle {
-                    style_mode: theme_mode,
-                    ..Default::default()
-                };
-                doc.family_style = Some(FamilyStyle::Class(cs));
-            }
+            None => match doc.kind {
+                DiagramKind::Class | DiagramKind::Object | DiagramKind::UseCase => {
+                    let cs = puml::theme::ClassStyle {
+                        style_mode: theme_mode,
+                        ..Default::default()
+                    };
+                    doc.family_style = Some(FamilyStyle::Class(cs));
+                }
+                DiagramKind::Component | DiagramKind::Deployment => {
+                    let cps = puml::theme::ComponentStyle {
+                        style_mode: theme_mode,
+                        ..Default::default()
+                    };
+                    doc.family_style = Some(FamilyStyle::Component(cps));
+                }
+                _ => {
+                    // Other families do not use Class or Component chrome styles;
+                    // leave `family_style` as `None` rather than injecting a mismatched variant.
+                }
+            },
         }
     }
     match model {
+        NormalizedDocument::Sequence(ref mut seq) => {
+            seq.style.apply_plantuml_style_mode();
+        }
         NormalizedDocument::Family(doc) => apply_to_doc(doc, theme_mode),
         NormalizedDocument::FamilyPages(pages) => {
             for doc in pages.iter_mut() {
@@ -338,5 +353,98 @@ fn pluralize_threads(threads: usize) -> String {
         "1 thread hint".to_string()
     } else {
         format!("{threads} thread hints")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn family_doc_with_none_style(kind: DiagramKind) -> NormalizedDocument {
+        let parsed = puml::parse("@startuml\nclass A\n@enduml\n").expect("parse");
+        let mut model = puml::normalize_family(parsed).expect("normalize");
+        if let NormalizedDocument::Family(ref mut doc) = model {
+            doc.kind = kind;
+            doc.family_style = None;
+        }
+        model
+    }
+
+    #[test]
+    fn apply_style_mode_none_arm_dispatches_on_doc_kind() {
+        for kind in [
+            DiagramKind::Class,
+            DiagramKind::Object,
+            DiagramKind::UseCase,
+        ] {
+            let mut model = family_doc_with_none_style(kind);
+            apply_style_mode(&mut model, StyleMode::Plantuml);
+            let NormalizedDocument::Family(doc) = model else {
+                panic!("expected Family document");
+            };
+            assert!(
+                matches!(
+                    doc.family_style,
+                    Some(FamilyStyle::Class(ref cs)) if cs.style_mode == ThemeStyleMode::Plantuml
+                ),
+                "expected FamilyStyle::Class for {kind:?}, got {:?}",
+                doc.family_style
+            );
+        }
+
+        for kind in [DiagramKind::Component, DiagramKind::Deployment] {
+            let mut model = family_doc_with_none_style(kind);
+            apply_style_mode(&mut model, StyleMode::Plantuml);
+            let NormalizedDocument::Family(doc) = model else {
+                panic!("expected Family document");
+            };
+            assert!(
+                matches!(
+                    doc.family_style,
+                    Some(FamilyStyle::Component(ref cps)) if cps.style_mode == ThemeStyleMode::Plantuml
+                ),
+                "expected FamilyStyle::Component for {kind:?}, got {:?}",
+                doc.family_style
+            );
+        }
+
+        for kind in [
+            DiagramKind::Activity,
+            DiagramKind::Salt,
+            DiagramKind::MindMap,
+            DiagramKind::Wbs,
+            DiagramKind::Timing,
+        ] {
+            let mut model = family_doc_with_none_style(kind);
+            apply_style_mode(&mut model, StyleMode::Plantuml);
+            let NormalizedDocument::Family(doc) = model else {
+                panic!("expected Family document");
+            };
+            assert!(
+                doc.family_style.is_none(),
+                "must not inject FamilyStyle::Class for {kind:?}, got {:?}",
+                doc.family_style
+            );
+        }
+    }
+
+    #[test]
+    fn apply_style_mode_puml_is_noop_and_sequence_wires_plantuml_mode() {
+        let mut model = family_doc_with_none_style(DiagramKind::Class);
+        apply_style_mode(&mut model, StyleMode::Puml);
+        let NormalizedDocument::Family(doc) = model else {
+            panic!("expected Family document");
+        };
+        assert!(doc.family_style.is_none());
+
+        let parsed = puml::parse("@startuml\nAlice -> Bob: hi\n@enduml\n").expect("parse");
+        let mut seq_model = puml::normalize_family(parsed).expect("normalize");
+        apply_style_mode(&mut seq_model, StyleMode::Plantuml);
+        let NormalizedDocument::Sequence(seq) = seq_model else {
+            panic!("expected Sequence document");
+        };
+        assert_eq!(seq.style.style_mode, ThemeStyleMode::Plantuml);
+        assert_eq!(seq.style.participant_background_color, "#e2e2f0");
+        assert_eq!(seq.style.participant_border_color, "#181818");
     }
 }

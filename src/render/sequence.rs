@@ -17,7 +17,7 @@ use dimensions::compute_svg_dimensions;
 use lifecycle::render_lifecycle_markers;
 use messages::{
     is_response_message_arrow, normalize_message_color, render_sequence_arrow_heads,
-    render_virtual_endpoint_marker, sequence_message_label_anchor,
+    render_virtual_endpoint_marker, sequence_message_label_anchor, sequence_message_label_attrs,
     sequence_message_line_style_attrs,
 };
 use metadata::{render_legend, render_mainframe, render_sequence_metadata_label};
@@ -107,19 +107,24 @@ pub fn render_svg(scene: &Scene) -> String {
             header,
             "sequence-header",
             "font-family=\"monospace\" font-size=\"12\"",
-            "#333",
             16,
+            &scene.style,
         );
     }
 
     if let Some(title) = &scene.title {
+        let title_color = scene.style.message_font_color_resolved();
+        let title_attrs = scene.style.text_attrs_for_color(
+            "font-family=\"monospace\" font-size=\"18\" font-weight=\"600\"",
+            title_color,
+        );
         for (idx, line) in title.lines.iter().enumerate() {
             out.push_str(&creole_text(
                 title.x,
                 title.y + (idx as i32 * 24),
-                "font-family=\"monospace\" font-size=\"18\" font-weight=\"600\"",
+                &title_attrs,
                 line,
-                &scene.style.arrow_color,
+                title_color,
             ));
         }
     }
@@ -155,14 +160,25 @@ pub fn render_svg(scene: &Scene) -> String {
         }
         let grx = (scene.style.round_corner / 2).max(2);
         let is_ref = g.kind.eq_ignore_ascii_case("ref");
-        let group_fill = if is_ref {
-            scene
-                .style
-                .reference_background_color
-                .as_deref()
-                .unwrap_or("#eef6ff")
+        let plantuml_group_default = scene
+            .style
+            .uses_plantuml_default(scene.style.sources.group_background_color);
+        let (outer_fill, tab_fill) = if is_ref {
+            if scene.style.reference_background_color.is_none() && plantuml_group_default {
+                ("#ffffff", "#eeeeee")
+            } else {
+                let fill = scene
+                    .style
+                    .reference_background_color
+                    .as_deref()
+                    .unwrap_or("#eef6ff");
+                (fill, fill)
+            }
+        } else if plantuml_group_default {
+            ("none", "#eeeeee")
         } else {
-            scene.style.group_background_color.as_str()
+            let fill = scene.style.group_background_color.as_str();
+            (fill, fill)
         };
         let group_border = if is_ref {
             scene
@@ -181,7 +197,7 @@ pub fn render_svg(scene: &Scene) -> String {
             g.height,
             grx,
             grx,
-            group_fill,
+            outer_fill,
             group_border
         ));
 
@@ -190,7 +206,7 @@ pub fn render_svg(scene: &Scene) -> String {
                 .style
                 .group_header_font_color
                 .as_deref()
-                .unwrap_or(scene.style.arrow_color.as_str());
+                .unwrap_or_else(|| scene.style.message_font_color_resolved());
             use crate::theme::GroupHeaderFontStyle;
             let header_font_weight = match scene.style.group_header_font_style {
                 GroupHeaderFontStyle::Bold => "font-weight=\"bold\"",
@@ -210,16 +226,25 @@ pub fn render_svg(scene: &Scene) -> String {
                     g.x + notch_w, g.y + REF_HEADER_HEIGHT - cut,
                     g.x + notch_w - cut, g.y + REF_HEADER_HEIGHT,
                     g.x, g.y + REF_HEADER_HEIGHT,
-                    group_fill, group_border
+                    tab_fill, group_border
                 ));
+                let ref_header_attrs = scene.style.text_attrs_for_color(
+                    &format!("font-family=\"monospace\" font-size=\"11\" {header_font_weight}{header_font_style_attr}"),
+                    header_font_color,
+                );
                 out.push_str(&creole_text(
                     g.x + 6,
                     g.y + 14,
-                    &format!("font-family=\"monospace\" font-size=\"11\" {header_font_weight}{header_font_style_attr}"),
+                    &ref_header_attrs,
                     "ref",
                     header_font_color,
                 ));
                 if let Some(label) = &g.label {
+                    let body_color = scene.style.message_font_color_resolved();
+                    let body_attrs = scene.style.text_attrs_for_color(
+                        "font-family=\"monospace\" font-size=\"12\"",
+                        body_color,
+                    );
                     let mut y = g.y + REF_BODY_BASELINE_Y;
                     for line in label.lines() {
                         // The first line of a `ref over A, B : body` label is
@@ -230,13 +255,7 @@ pub fn render_svg(scene: &Scene) -> String {
                         if line_lower.starts_with("over ") || line_lower == "over" {
                             continue;
                         }
-                        out.push_str(&creole_text(
-                            g.x + 8,
-                            y,
-                            "font-family=\"monospace\" font-size=\"12\"",
-                            line,
-                            &scene.style.arrow_color,
-                        ));
+                        out.push_str(&creole_text(g.x + 8, y, &body_attrs, line, body_color));
                         y += 16;
                     }
                 }
@@ -259,12 +278,16 @@ pub fn render_svg(scene: &Scene) -> String {
                     g.x + notch_w, g.y + notch_h - cut,
                     g.x + notch_w - cut, g.y + notch_h,
                     g.x, g.y + notch_h,
-                    group_fill, group_border
+                    tab_fill, group_border
                 ));
+                let header_attrs = scene.style.text_attrs_for_color(
+                    &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
+                    header_font_color,
+                );
                 out.push_str(&creole_text(
                     g.x + 8,
                     g.y + 14,
-                    &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
+                    &header_attrs,
                     &header_text,
                     header_font_color,
                 ));
@@ -281,12 +304,16 @@ pub fn render_svg(scene: &Scene) -> String {
                     g.x + notch_w, g.y + notch_h - cut,
                     g.x + notch_w - cut, g.y + notch_h,
                     g.x, g.y + notch_h,
-                    group_fill, group_border
+                    tab_fill, group_border
                 ));
+                let header_attrs = scene.style.text_attrs_for_color(
+                    &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
+                    header_font_color,
+                );
                 out.push_str(&creole_text(
                     g.x + 8,
                     g.y + 14,
-                    &format!("font-family=\"monospace\" font-size=\"12\" {header_font_weight}{header_font_style_attr}"),
+                    &header_attrs,
                     &g.kind,
                     header_font_color,
                 ));
@@ -308,12 +335,23 @@ pub fn render_svg(scene: &Scene) -> String {
                 // drawn above the separator line. Placing the label above
                 // (sep.y - 14) caused arrowhead glyphs from the last message
                 // in the preceding branch to visually overlap the text.
+                let (sep_attrs, sep_color) = if scene.style.plantuml_palette_active() {
+                    (
+                        "font-family=\"monospace\" font-size=\"11\" fill=\"#000000\"",
+                        "#000000",
+                    )
+                } else {
+                    (
+                        "font-family=\"monospace\" font-size=\"11\" fill=\"#333\"",
+                        "#333",
+                    )
+                };
                 out.push_str(&creole_text(
                     g.x + 8,
                     sep.y + 14,
-                    "font-family=\"monospace\" font-size=\"11\" fill=\"#333\"",
+                    sep_attrs,
                     label,
-                    "#333",
+                    sep_color,
                 ));
             }
         }
@@ -485,15 +523,21 @@ pub fn render_svg(scene: &Scene) -> String {
             out.push_str("</g>");
         }
 
+        let virtual_color = if scene.style.plantuml_palette_active() {
+            stroke_color
+        } else {
+            "#111"
+        };
         if let Some(virtual_ep) = m.from_virtual {
-            render_virtual_endpoint_marker(&mut out, m.x1, line_y, virtual_ep.kind);
+            render_virtual_endpoint_marker(&mut out, m.x1, line_y, virtual_ep.kind, virtual_color);
         }
         if let Some(virtual_ep) = m.to_virtual {
-            render_virtual_endpoint_marker(&mut out, m.x2, line_y, virtual_ep.kind);
+            render_virtual_endpoint_marker(&mut out, m.x2, line_y, virtual_ep.kind, virtual_color);
         }
 
         if !m.label_lines.is_empty() {
             let (tx, anchor) = sequence_message_label_anchor(m.x1, m.x2, scene.style.message_align);
+            let (label_attrs, label_color) = sequence_message_label_attrs(anchor, &scene.style);
             let below =
                 scene.style.response_message_below_arrow && is_response_message_arrow(&m.arrow);
             let lane_offset = if m.style.parallel || below {
@@ -513,13 +557,14 @@ pub fn render_svg(scene: &Scene) -> String {
                 out.push_str(&creole_text(
                     tx,
                     start_y + (idx as i32 * MESSAGE_LABEL_LINE_GAP),
-                    &format!("text-anchor=\"{anchor}\" font-family=\"monospace\" font-size=\"12\""),
+                    &label_attrs,
                     line,
-                    &scene.style.arrow_color,
+                    label_color,
                 ));
             }
         } else if let Some(label) = &m.label {
             let (tx, anchor) = sequence_message_label_anchor(m.x1, m.x2, scene.style.message_align);
+            let (label_attrs, label_color) = sequence_message_label_attrs(anchor, &scene.style);
             let ty = if scene.style.response_message_below_arrow
                 && is_response_message_arrow(&m.arrow)
             {
@@ -527,13 +572,7 @@ pub fn render_svg(scene: &Scene) -> String {
             } else {
                 line_y - 8
             };
-            out.push_str(&creole_text(
-                tx,
-                ty,
-                &format!("text-anchor=\"{anchor}\" font-family=\"monospace\" font-size=\"12\""),
-                label,
-                &scene.style.arrow_color,
-            ));
+            out.push_str(&creole_text(tx, ty, &label_attrs, label, label_color));
         }
     }
 
@@ -573,14 +612,19 @@ pub fn render_svg(scene: &Scene) -> String {
             }
         }
 
+        let note_text_color = scene.style.message_font_color_resolved();
+        let note_text_attrs = scene.style.text_attrs_for_color(
+            "font-family=\"monospace\" font-size=\"12\"",
+            note_text_color,
+        );
         let mut text_y = n.y + 20;
         for line in n.text.lines() {
             out.push_str(&creole_text(
                 n.x + 8,
                 text_y,
-                "font-family=\"monospace\" font-size=\"12\"",
+                &note_text_attrs,
                 line,
-                &scene.style.arrow_color,
+                note_text_color,
             ));
             text_y += 16;
         }
@@ -600,8 +644,8 @@ pub fn render_svg(scene: &Scene) -> String {
             caption,
             "sequence-caption",
             "font-family=\"monospace\" font-size=\"12\" font-style=\"italic\"",
-            "#333",
             16,
+            &scene.style,
         );
     }
 
@@ -611,8 +655,8 @@ pub fn render_svg(scene: &Scene) -> String {
             footer,
             "sequence-footer",
             "font-family=\"monospace\" font-size=\"12\"",
-            "#333",
             16,
+            &scene.style,
         );
     }
 
