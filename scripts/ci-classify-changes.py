@@ -35,7 +35,6 @@ FULL_GATE_EXACT = {
     "scripts/bench_gate.py",
     "scripts/bench_run.py",
     "scripts/ci-classify-changes.py",
-    "scripts/ci-test-classify-changes.py",
     ".github/workflows/pr-gate.yml",
 }
 

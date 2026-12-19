@@ -181,3 +181,16 @@ fn empty_change_sets_take_the_conservative_path() {
         ],
     );
 }
+
+#[test]
+fn docs_examples_never_clear_the_full_gate_of_a_mixed_change() {
+    let example = "docs/examples/sequence/basic.puml";
+    for other in ["Cargo.toml", "src/lib.rs", "crates/puml-wasm/src/lib.rs"] {
+        for paths in [[other, example], [example, other]] {
+            assert_output_contains(
+                &classify(&paths),
+                &["run_full_gate=true", "docs_examples_changed=true"],
+            );
+        }
+    }
+}
