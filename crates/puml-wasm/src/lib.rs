@@ -750,8 +750,8 @@ fn extract_single_specialized_block(
 fn render_specialized_artifact(
     prepared: &PreparedSpecialized,
 ) -> Result<puml::render::RenderArtifact, Diagnostic> {
-    let result = puml::specialized::try_render_specialized(&prepared.block_source).ok_or_else(
-        || {
+    let result =
+        puml::specialized::try_render_specialized(&prepared.block_source).ok_or_else(|| {
             with_optional_span(
                 Diagnostic::error_code(
                     "E_SPECIALIZED_UNSUPPORTED",
@@ -762,8 +762,7 @@ fn render_specialized_artifact(
                 ),
                 prepared.start_span,
             )
-        },
-    )?;
+        })?;
     result
         .map(puml::render::RenderArtifact::svg_only)
         .map_err(|mut diag| {
@@ -1381,7 +1380,10 @@ mod tests {
         assert_eq!(unknown_compiled["ok"], false);
         assert_eq!(unknown_compiled["family"], "unknown");
         assert_eq!(unknown_compiled["pageCount"], 0);
-        assert_eq!(unknown_compiled["diagnostics"][0]["code"], "E_FAMILY_UNKNOWN");
+        assert_eq!(
+            unknown_compiled["diagnostics"][0]["code"],
+            "E_FAMILY_UNKNOWN"
+        );
     }
 
     #[test]
@@ -1565,8 +1567,7 @@ mod tests {
     fn ordinary_sequence_and_non_plantuml_frontend_stay_aligned() {
         let sequence = "@startuml\nAlice -> Bob: hello\n@enduml\n";
         assert_eq!(
-            detect_family_for_frontend(sequence, FrontendSelection::Auto)
-                .expect("detect sequence"),
+            detect_family_for_frontend(sequence, FrontendSelection::Auto).expect("detect sequence"),
             puml::DiagramFamily::Sequence
         );
         let rendered =
@@ -1575,7 +1576,10 @@ mod tests {
         assert_eq!(compiled["ok"], true);
         assert_eq!(compiled["family"], "sequence");
         assert_eq!(compiled["pageCount"], 1);
-        assert_eq!(compiled["pages"][0]["svg"].as_str().expect("svg"), rendered[0]);
+        assert_eq!(
+            compiled["pages"][0]["svg"].as_str().expect("svg"),
+            rendered[0]
+        );
         assert!(compiled["diagnostics"]
             .as_array()
             .expect("diagnostics")
@@ -1630,9 +1634,8 @@ mod tests {
                 .expect("detect multipage class"),
             puml::DiagramFamily::Class
         );
-        let class_pages =
-            render_svgs_for_frontend(multipage_class, FrontendSelection::Auto)
-                .expect("render multipage class");
+        let class_pages = render_svgs_for_frontend(multipage_class, FrontendSelection::Auto)
+            .expect("render multipage class");
         assert_eq!(class_pages.len(), 2);
         let class_compiled: Value =
             serde_json::from_str(&compile_json(multipage_class)).expect("json");
@@ -1669,8 +1672,8 @@ mod tests {
                     .expect("detect timeline family"),
                 expected_family
             );
-            let rendered = render_svgs_for_frontend(source, FrontendSelection::Auto)
-                .expect("render timeline");
+            let rendered =
+                render_svgs_for_frontend(source, FrontendSelection::Auto).expect("render timeline");
             assert_eq!(rendered.len(), 1);
             assert!(rendered[0].contains(expected_label));
             let compiled: Value = serde_json::from_str(&compile_json(source)).expect("json");
@@ -1797,13 +1800,10 @@ mod tests {
         assert_eq!(crlf_compile["ok"], false);
         assert_eq!(crlf_compile["diagnostics"][0]["code"], "E_ARROW_INVALID");
 
-        let crlf_mermaid_warn =
-            "classDiagram\r\nclass A\r\nclass B\r\nclass 😀\r\nclick A\r\n";
-        let mermaid_compile: Value = serde_json::from_str(&compile_json_with_frontend(
-            crlf_mermaid_warn,
-            "mermaid",
-        ))
-        .expect("mermaid json");
+        let crlf_mermaid_warn = "classDiagram\r\nclass A\r\nclass B\r\nclass 😀\r\nclick A\r\n";
+        let mermaid_compile: Value =
+            serde_json::from_str(&compile_json_with_frontend(crlf_mermaid_warn, "mermaid"))
+                .expect("mermaid json");
         assert_eq!(mermaid_compile["ok"], true);
         assert_eq!(mermaid_compile["family"], "class");
         assert_eq!(
