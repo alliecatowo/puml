@@ -194,3 +194,54 @@ fn docs_examples_never_clear_the_full_gate_of_a_mixed_change() {
         }
     }
 }
+
+#[test]
+fn extension_only_changes_run_extension_checks_instead_of_the_rust_gate() {
+    let output = classify(&[
+        "extensions/vscode/package.json",
+        "extensions/vscode/package-lock.json",
+    ]);
+    assert_output_contains(
+        &output,
+        &[
+            "run_full_gate=false",
+            "run_wasm_check=false",
+            "run_vscode=true",
+            "run_vscode_host=true",
+        ],
+    );
+
+    assert_output_contains(
+        &classify(&["extensions/vscode/snippets/puml.json"]),
+        &["run_vscode=true", "run_vscode_host=false"],
+    );
+    assert_output_contains(
+        &classify(&["extensions/vscode/syntaxes/puml.tmLanguage.json"]),
+        &["run_full_gate=true", "run_vscode=true"],
+    );
+}
+
+#[test]
+fn mixed_extension_changes_keep_every_selected_check() {
+    for paths in [
+        ["src/render/mod.rs", "extensions/vscode/src/extension.ts"],
+        ["extensions/vscode/src/extension.ts", "src/render/mod.rs"],
+    ] {
+        assert_output_contains(
+            &classify(&paths),
+            &[
+                "run_full_gate=true",
+                "run_vscode=true",
+                "run_vscode_host=true",
+            ],
+        );
+    }
+    assert_output_contains(
+        &classify(&["src/bin/puml-lsp.rs"]),
+        &["run_full_gate=true", "run_vscode_host=true"],
+    );
+    assert_output_contains(
+        &classify(&["src/render/mod.rs"]),
+        &["run_vscode=false", "run_vscode_host=false"],
+    );
+}
