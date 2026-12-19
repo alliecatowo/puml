@@ -1,3 +1,4 @@
+mod blocks;
 /// Specialized diagram renderers for @startregex, @startebnf,
 /// @startmath/@startlatex, and @startditaa diagram families.
 ///
@@ -12,6 +13,8 @@ mod math;
 mod railroad;
 mod regex;
 mod shared;
+#[cfg(test)]
+mod tests;
 
 use crate::diagnostic::Diagnostic;
 
@@ -26,18 +29,22 @@ pub(crate) use math::render_math_from_parts;
 /// Try to render `source` as one of the specialized diagram families.
 /// Returns `Some(svg)` if the source is recognized, `None` otherwise.
 pub fn try_render_specialized(source: &str) -> Option<Result<String, Diagnostic>> {
-    let family = detect_specialized_family(source)?;
+    let (family, start_offset) = detect_specialized_start(source)?;
+    let block = match extract_single_specialized_block(source, family, start_offset) {
+        Ok(block) => block,
+        Err(diagnostic) => return Some(Err(diagnostic)),
+    };
     Some(match family {
-        SpecializedFamily::Regex => render_regex(source.trim()),
-        SpecializedFamily::Ebnf => render_ebnf(source.trim()),
-        SpecializedFamily::Math => render_math(source.trim()),
-        SpecializedFamily::Latex => render_latex(source.trim()),
-        SpecializedFamily::Ditaa => render_ditaa(source.trim()),
+        SpecializedFamily::Regex => render_regex(block.as_ref()),
+        SpecializedFamily::Ebnf => render_ebnf(block.as_ref()),
+        SpecializedFamily::Math => render_math(block.as_ref()),
+        SpecializedFamily::Latex => render_latex(block.as_ref()),
+        SpecializedFamily::Ditaa => render_ditaa(block.as_ref()),
     })
 }
 
 pub fn is_specialized_source(source: &str) -> bool {
-    detect_specialized_family(source).is_some()
+    detect_specialized_start(source).is_some()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,20 +56,43 @@ enum SpecializedFamily {
     Ditaa,
 }
 
-fn detect_specialized_family(source: &str) -> Option<SpecializedFamily> {
-    let trimmed = source.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("@startregex") {
-        Some(SpecializedFamily::Regex)
-    } else if lower.starts_with("@startebnf") {
-        Some(SpecializedFamily::Ebnf)
-    } else if lower.starts_with("@startmath") {
-        Some(SpecializedFamily::Math)
-    } else if lower.starts_with("@startlatex") {
-        Some(SpecializedFamily::Latex)
-    } else if lower.starts_with("@startditaa") {
-        Some(SpecializedFamily::Ditaa)
-    } else {
-        None
+impl SpecializedFamily {
+    const ALL: [Self; 5] = [
+        Self::Regex,
+        Self::Ebnf,
+        Self::Math,
+        Self::Latex,
+        Self::Ditaa,
+    ];
+
+    fn start_tag(self) -> &'static str {
+        match self {
+            Self::Regex => "@startregex",
+            Self::Ebnf => "@startebnf",
+            Self::Math => "@startmath",
+            Self::Latex => "@startlatex",
+            Self::Ditaa => "@startditaa",
+        }
+    }
+
+    /// Math and LaTeX are one block kind to the parser, so either closes the other.
+    fn alias(self) -> Option<Self> {
+        match self {
+            Self::Math => Some(Self::Latex),
+            Self::Latex => Some(Self::Math),
+            _ => None,
+        }
+    }
+
+    fn end_tag(self) -> &'static str {
+        match self {
+            Self::Regex => "@endregex",
+            Self::Ebnf => "@endebnf",
+            Self::Math => "@endmath",
+            Self::Latex => "@endlatex",
+            Self::Ditaa => "@endditaa",
+        }
     }
 }
+
+use blocks::{detect_specialized_start, extract_single_specialized_block};

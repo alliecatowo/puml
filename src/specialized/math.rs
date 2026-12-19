@@ -75,5 +75,8 @@ pub(super) fn render_math(source: &str) -> Result<String, Diagnostic> {
 
 pub(super) fn render_latex(source: &str) -> Result<String, Diagnostic> {
     let (body, title) = strip_block(source, "@startlatex", "@endlatex");
-    render_math_from_parts(body, title.as_deref())
+    render_math_from_parts(body, title.as_deref()).map_err(|mut diagnostic| {
+        diagnostic.message = diagnostic.message.replace("@startmath", "@startlatex");
+        diagnostic
+    })
 }
