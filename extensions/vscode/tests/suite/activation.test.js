@@ -178,6 +178,9 @@ suite('PUML Live Preview', () => {
     for (let i = 0; i < 3; i++) {
       await vscode.commands.executeCommand('puml.lsp.restart');
       await waitForCommands([...contributed, ...SERVER_COMMANDS]);
+      // Round-trips to the new server; a stale registration would reject.
+      const surface = await vscode.commands.executeCommand('puml.languageService');
+      assert.strictEqual(surface.schema, 'puml.languageService');
     }
 
     // puml.renderScene must still be the extension's editor command.

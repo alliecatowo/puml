@@ -256,6 +256,9 @@ export class PumlLspClient {
  * already registered, and a second registration throws partway through, leaving
  * the earlier server commands behind to break the next restart. Skip those here
  * so the server can keep advertising them to other clients.
+ *
+ * getFeature() and register() are the client's public API. If a future version
+ * changes them, warn and leave the client unpatched so the server still starts.
  */
 function keepExtensionCommands(client: LanguageClient, context: vscode.ExtensionContext): void {
   const contributed = new Set<string>(
@@ -264,7 +267,10 @@ function keepExtensionCommands(client: LanguageClient, context: vscode.Extension
     )
   );
   const feature = client.getFeature(ExecuteCommandRequest.method);
-  if (!feature) {
+  if (typeof feature?.register !== 'function') {
+    getOutputChannel().appendLine(
+      '[puml-lsp] cannot filter server commands: ExecuteCommand feature unavailable'
+    );
     return;
   }
   const register = feature.register.bind(feature);
