@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import {
+  ExecuteCommandRequest,
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
@@ -108,6 +109,7 @@ export class PumlLspClient {
     };
 
     this.client = new LanguageClient('puml-lsp', 'puml-lsp', serverOptions, clientOptions);
+    keepExtensionCommands(this.client, context);
 
     const trace = config.get<string>('lsp.trace', 'off');
     this.client.setTrace(trace === 'messages' ? Trace.Messages : trace === 'verbose' ? Trace.Verbose : Trace.Off);
@@ -242,6 +244,25 @@ export class PumlLspClient {
       arguments: [],
     });
   }
+}
+
+/**
+ * The language client registers a VS Code command for every ID the server
+ * advertises. IDs the extension contributes itself (e.g. puml.renderScene) are
+ * already registered, and a second registration throws partway through, leaving
+ * the earlier server commands behind to break the next restart. Skip those here
+ * so the server can keep advertising them to other clients.
+ */
+function keepExtensionCommands(client: LanguageClient, context: vscode.ExtensionContext): void {
+  const contributed = new Set<string>(
+    context.extension.packageJSON.contributes.commands.map((c: { command: string }) => c.command)
+  );
+  const feature = client.getFeature(ExecuteCommandRequest.method);
+  const register = feature.register.bind(feature);
+  feature.register = (data) => {
+    const commands = data.registerOptions.commands.filter((id) => !contributed.has(id));
+    register({ ...data, registerOptions: { ...data.registerOptions, commands } });
+  };
 }
 
 /**
