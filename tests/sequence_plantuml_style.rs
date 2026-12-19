@@ -16,7 +16,8 @@
 
 use puml::theme::{SequenceStyle, StyleMode, StyleSource};
 use puml::{
-    normalize_family, parse, render_source_to_svg, render_svg_pages_from_model, NormalizedDocument,
+    normalize_family, parse, render_artifact_pages_from_model, render_source_to_svg,
+    NormalizedDocument,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -57,9 +58,9 @@ fn render_sequence_via_library_plantuml(src: &str) -> String {
         panic!("expected sequence document");
     };
     seq.style.apply_plantuml_style_mode();
-    let pages = render_svg_pages_from_model(&normalized);
+    let pages = render_artifact_pages_from_model(&normalized);
     assert_eq!(pages.len(), 1, "expected single-page sequence SVG");
-    pages.into_iter().next().unwrap()
+    pages.into_iter().next().unwrap().svg
 }
 
 fn extract_viewbox(svg: &str) -> &str {
