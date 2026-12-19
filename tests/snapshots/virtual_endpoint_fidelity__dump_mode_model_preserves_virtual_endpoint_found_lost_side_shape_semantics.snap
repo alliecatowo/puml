@@ -277,10 +277,10 @@ expression: json
     "lifeline_border_color": "#181818",
     "participant_background_color": "#e2e2f0",
     "participant_border_color": "#181818",
-    "note_background_color": "#fff8c4",
-    "note_border_color": "#111",
+    "note_background_color": "#feffdd",
+    "note_border_color": "#181818",
     "group_background_color": "#fafafa",
-    "group_border_color": "#666"
+    "group_border_color": "#181818"
   },
   "footbox_visible": true
 }

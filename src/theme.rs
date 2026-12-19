@@ -5,6 +5,7 @@ mod apply;
 mod cascade;
 mod effective;
 mod presets;
+mod sequence_palette;
 pub mod shared_cascade;
 mod skinparam;
 pub mod style_builder;

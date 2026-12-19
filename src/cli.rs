@@ -279,17 +279,18 @@ pub struct Cli {
     #[arg(long, action = ArgAction::SetTrue)]
     pub no_url_includes: bool,
 
-    /// Chrome rendering mode.
+    /// Chrome rendering mode. When omitted, sequence diagrams use PlantUML's
+    /// default palette and every other family uses `puml`.
     ///
-    /// `puml` (default): PUML-enhanced output with richer header fills, type
+    /// `puml`: PUML-enhanced output with richer header fills, type
     /// badges (C/O/I/E circles), UML 2.x visibility glyphs, and drop shadows.
     ///
     /// `plantuml`: neutral output that matches PlantUML's default look — flat
     /// gray object headers, no type badges, ASCII visibility prefixes.
     ///
     /// **Layout is always identical between modes** — only paint differs.
-    #[arg(long, value_enum, default_value_t = StyleMode::Puml)]
-    pub style: StyleMode,
+    #[arg(long, value_enum)]
+    pub style: Option<StyleMode>,
 }
 
 #[derive(Debug, Clone, Subcommand)]

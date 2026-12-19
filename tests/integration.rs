@@ -1779,7 +1779,7 @@ fn theme_plain_produces_default_style_colors_in_model_dump() {
     let style = &json["style"];
     assert_eq!(style["arrow_color"], "#181818");
     assert_eq!(style["participant_background_color"], "#e2e2f0");
-    assert_eq!(style["note_background_color"], "#fff8c4");
+    assert_eq!(style["note_background_color"], "#feffdd");
 }
 
 #[test]

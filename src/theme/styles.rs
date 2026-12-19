@@ -1,4 +1,5 @@
 use crate::scene::TextOverflowPolicy;
+use crate::theme::{StyleMode, StyleSource};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
@@ -82,9 +83,65 @@ pub struct SequenceStyle {
     /// When `true`, the entire diagram is rendered with a sepia CSS filter
     /// (`filter:sepia(1)`). Controlled by `skinparam sepia true/false`.
     pub sepia: bool,
+    /// Per-field style provenance tracking (`Default < ThemePreset < SkinParam < StyleBlock`).
+    pub sources: SequenceStyleSources,
+    /// Chrome rendering mode: `Puml` (default) keeps PUML-native styling;
+    /// `Plantuml` applies PlantUML 1.2026.3's default sequence color semantics
+    /// to fields whose source is `StyleSource::Default` when no `!theme` or
+    /// monochrome override is active. Only paint is affected — layout is identical.
+    pub style_mode: StyleMode,
     /// Phase C (#1404): accumulated `<style>` block rules for sequence diagrams.
     /// `None` when no `<style>` block was present.
     pub style_builder: Option<Box<crate::theme::StyleBuilder>>,
+}
+
+/// Per-field provenance for [`SequenceStyle`], mirroring `ClassStyleSources`
+/// and `ComponentStyleSources`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SequenceStyleSources {
+    pub theme_active: bool,
+    pub monochrome_active: bool,
+    pub arrow_color: StyleSource,
+    pub lifeline_border_color: StyleSource,
+    pub participant_background_color: StyleSource,
+    pub participant_border_color: StyleSource,
+    pub participant_font_color: StyleSource,
+    pub note_background_color: StyleSource,
+    pub note_border_color: StyleSource,
+    pub group_background_color: StyleSource,
+    pub group_border_color: StyleSource,
+    pub background_color: StyleSource,
+    pub message_line_color: StyleSource,
+    pub reference_background_color: StyleSource,
+    pub reference_border_color: StyleSource,
+    pub group_header_font_color: StyleSource,
+}
+
+impl SequenceStyleSources {
+    const fn filled(source: StyleSource, theme_active: bool, monochrome_active: bool) -> Self {
+        Self {
+            theme_active,
+            monochrome_active,
+            arrow_color: source,
+            lifeline_border_color: source,
+            participant_background_color: source,
+            participant_border_color: source,
+            participant_font_color: source,
+            note_background_color: source,
+            note_border_color: source,
+            group_background_color: source,
+            group_border_color: source,
+            background_color: source,
+            message_line_color: source,
+            reference_background_color: source,
+            reference_border_color: source,
+            group_header_font_color: source,
+        }
+    }
+
+    pub fn mark_monochrome(&mut self, source: StyleSource) {
+        *self = Self::filled(source, self.theme_active, true);
+    }
 }
 
 /// Alignment of sequence message labels.
@@ -358,6 +415,8 @@ impl Default for SequenceStyle {
             hand_drawn: false,
             lifeline_nosolid: false,
             sepia: false,
+            sources: SequenceStyleSources::default(),
+            style_mode: StyleMode::default(),
             style_builder: None,
         }
     }
@@ -393,20 +452,72 @@ pub fn salt_style_from_sequence_theme(style: &SequenceStyle) -> SaltStyle {
     }
 }
 
-/// PlantUML's default participant fill for sequence diagrams.
-const PLANTUML_PARTICIPANT_FILL: &str = "#e2e2f0";
-
 impl SequenceStyle {
-    /// Palette a sequence diagram starts from before any theme, skinparam or
-    /// style block applies. Matches Java PlantUML's default; [`Default`] stays
-    /// the shared base for themes and for other diagram families.
-    pub fn sequence_default() -> Self {
-        Self {
-            arrow_color: "#181818".to_string(),
-            lifeline_border_color: "#181818".to_string(),
-            participant_background_color: PLANTUML_PARTICIPANT_FILL.to_string(),
-            participant_border_color: "#181818".to_string(),
-            ..Self::default()
+    /// Record that an explicit `!theme <name>` preset populated this style.
+    pub fn mark_theme_preset(&mut self) {
+        let mut s = SequenceStyleSources::filled(
+            StyleSource::ThemePreset,
+            true,
+            self.sources.monochrome_active,
+        );
+        let opt = |v: &Option<String>| {
+            if v.is_some() {
+                StyleSource::ThemePreset
+            } else {
+                StyleSource::Default
+            }
+        };
+        s.participant_font_color = opt(&self.participant_font_color);
+        s.background_color = opt(&self.background_color);
+        s.message_line_color = opt(&self.message_line_color);
+        s.reference_background_color = opt(&self.reference_background_color);
+        s.reference_border_color = opt(&self.reference_border_color);
+        s.group_header_font_color = opt(&self.group_header_font_color);
+        self.sources = s;
+    }
+
+    /// Returns `true` when `--style plantuml` default sequence paint applies
+    /// (no explicit `!theme` or monochrome override is active).
+    pub fn plantuml_palette_active(&self) -> bool {
+        self.style_mode == StyleMode::Plantuml
+            && !self.sources.theme_active
+            && !self.sources.monochrome_active
+    }
+
+    /// Returns `true` when a color slot with provenance `source` should use
+    /// PlantUML's default compatibility palette instead of PUML's default.
+    pub fn uses_plantuml_default(&self, source: StyleSource) -> bool {
+        self.plantuml_palette_active() && source == StyleSource::Default
+    }
+
+    /// Apply PlantUML 1.2026.3 default sequence color semantics to unset fields.
+    /// Only updates fields with [`StyleSource::Default`] when no `!theme` or monochrome is active.
+    pub fn apply_plantuml_style_mode(&mut self) {
+        self.style_mode = StyleMode::Plantuml;
+        if !self.plantuml_palette_active() {
+            return;
+        }
+        let s = self.sources;
+        if s.participant_background_color == StyleSource::Default {
+            self.participant_background_color = "#e2e2f0".to_string();
+        }
+        if s.participant_border_color == StyleSource::Default {
+            self.participant_border_color = "#181818".to_string();
+        }
+        if s.arrow_color == StyleSource::Default {
+            self.arrow_color = "#181818".to_string();
+        }
+        if s.lifeline_border_color == StyleSource::Default {
+            self.lifeline_border_color = "#181818".to_string();
+        }
+        if s.note_background_color == StyleSource::Default {
+            self.note_background_color = "#feffdd".to_string();
+        }
+        if s.note_border_color == StyleSource::Default {
+            self.note_border_color = "#181818".to_string();
+        }
+        if s.group_border_color == StyleSource::Default {
+            self.group_border_color = "#181818".to_string();
         }
     }
 
@@ -418,13 +529,32 @@ impl SequenceStyle {
         }
         if hex_color_is_dark(&self.participant_background_color) {
             "#ffffff"
-        } else if self
-            .participant_background_color
-            .eq_ignore_ascii_case(PLANTUML_PARTICIPANT_FILL)
-        {
+        } else if self.plantuml_palette_active() {
             "#000000"
         } else {
             "#111111"
+        }
+    }
+
+    /// Return the font color for sequence message/note/title labels.
+    /// In `StyleMode::Plantuml`, unset default arrows render in `#181818` while
+    /// text renders in `#000000`; explicit overrides and `!theme` always win.
+    pub fn message_font_color_resolved(&self) -> &str {
+        if self.uses_plantuml_default(self.sources.arrow_color) {
+            "#000000"
+        } else {
+            self.arrow_color.as_str()
+        }
+    }
+
+    /// Append explicit `fill="#000000"` when PlantUML compatibility mode is
+    /// active and `color` is `#000000` (since `creole_text` elides `#000000`
+    /// unless carried in `extra_attrs`).
+    pub(crate) fn text_attrs_for_color(&self, base_attrs: &str, color: &str) -> String {
+        if self.plantuml_palette_active() && color == "#000000" && !base_attrs.contains("fill=") {
+            format!("{base_attrs} fill=\"#000000\"")
+        } else {
+            base_attrs.to_string()
         }
     }
 }

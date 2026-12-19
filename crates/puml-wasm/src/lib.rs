@@ -2,13 +2,14 @@
 //! wasm-bindgen so the studio editor can render diagrams without a backend.
 
 mod blocks;
+mod diagnostics;
+mod specialized;
+#[cfg(test)]
+mod specialized_tests;
 #[cfg(test)]
 mod tests;
 
 use puml::ast::DiagramKind;
-use puml::diagnostic::{
-    diagnostic_category, diagnostic_code, normalized_warnings, offset_to_line_col, Severity,
-};
 use puml::language_service::{language_service_surface_json, semantic_tokens, SemanticTokenKind};
 use puml::{
     normalize_family, parse_with_pipeline_options, parse_with_pipeline_result_options,
@@ -56,17 +57,7 @@ pub fn compile_json_with_frontend(source: &str, frontend: &str) -> String {
     let frontend = match frontend_selection_from_hint(frontend) {
         Ok(frontend) => frontend,
         Err(diag) => {
-            return serde_json::json!({
-                "schema": "puml.compile",
-                "schemaVersion": 1,
-                "ok": false,
-                "family": "unknown",
-                "pages": [],
-                "diagnostics": [diag.to_json_with_source(source)],
-                "semanticTokens": semantic_tokens_json(source),
-                "languageService": language_service_surface_json(),
-            })
-            .to_string();
+            return compile_error_json(source, vec![diagnostics::language_json(source, &diag)]);
         }
     };
     compile_json_for_frontend(source, frontend)
@@ -85,10 +76,7 @@ pub fn language_service_json() -> String {
 pub fn render_svgs_json(source: &str) -> String {
     match render_svgs_for_frontend(source, FrontendSelection::Auto) {
         Ok(pages) => serde_json::json!({ "ok": pages }).to_string(),
-        Err(diag) => serde_json::json!({
-            "error": diag.to_json_with_source(source),
-        })
-        .to_string(),
+        Err(diag) => diagnostics::error_json(source, diag),
     }
 }
 
@@ -100,19 +88,11 @@ pub fn render_svgs_json(source: &str) -> String {
 pub fn render_svgs_json_with_frontend(source: &str, frontend: &str) -> String {
     let frontend = match frontend_selection_from_hint(frontend) {
         Ok(frontend) => frontend,
-        Err(diag) => {
-            return serde_json::json!({
-                "error": diag.to_json_with_source(source),
-            })
-            .to_string();
-        }
+        Err(diag) => return diagnostics::error_json(source, diag),
     };
     match render_svgs_for_frontend(source, frontend) {
         Ok(pages) => serde_json::json!({ "ok": pages }).to_string(),
-        Err(diag) => serde_json::json!({
-            "error": diag.to_json_with_source(source),
-        })
-        .to_string(),
+        Err(diag) => diagnostics::error_json(source, diag),
     }
 }
 
@@ -153,25 +133,17 @@ fn render_artifacts_for_frontend(
     let options = wasm_parse_options(frontend);
     let mut artifacts = Vec::new();
     for block in block_slices {
-        artifacts.extend(render_block_artifacts(block, frontend, &options)?);
+        artifacts.extend(render_block_artifacts(block, &options)?);
     }
     Ok(artifacts)
 }
 
 fn render_block_artifacts(
     block: blocks::BlockSlice<'_>,
-    frontend: FrontendSelection,
     options: &ParsePipelineOptions,
 ) -> Result<Vec<puml::render::RenderArtifact>, Diagnostic> {
-    if matches!(
-        frontend,
-        FrontendSelection::Auto | FrontendSelection::Plantuml
-    ) {
-        if let Some(result) = puml::specialized::try_render_specialized(block.source) {
-            return result
-                .map(|svg| vec![puml::render::RenderArtifact::svg_only(svg)])
-                .map_err(|diag| blocks::shift_diagnostic_span(diag, block.offset));
-        }
+    if let Some(result) = specialized::render_block(block, options) {
+        return result.map(|rendered| vec![rendered.artifact]);
     }
 
     let document = parse_with_pipeline_options(block.source, options)
@@ -186,38 +158,68 @@ fn compile_json_for_frontend(source: &str, frontend: FrontendSelection) -> Strin
     let block_slices = match blocks::split_blocks_for_frontend(source, frontend) {
         Ok(slices) => slices,
         Err(diag) => {
-            return compile_error_json(source, vec![diagnostic_to_language_json(source, &diag)]);
+            return compile_error_json(source, vec![diagnostics::language_json(source, &diag)]);
         }
     };
 
     let mut all_pages = Vec::new();
     let mut all_diagnostics = Vec::new();
-    let mut primary_summary: Option<(String, serde_json::Value, serde_json::Value)> = None;
+    let mut primary_summary: Option<(&str, serde_json::Value, serde_json::Value)> = None;
 
     for block in block_slices {
+        match specialized::render_block(block, &options) {
+            Some(Ok(rendered)) => {
+                let kind = specialized::model_kind_name(rendered.family);
+                let metadata =
+                    puml::output::RenderArtifactOutputMetadata::from_artifact(&rendered.artifact);
+                if primary_summary.is_none() {
+                    let model = serde_json::json!({ "kind": kind, "warnings": 0 });
+                    let scene = serde_json::json!({
+                        "kind": kind,
+                        "typed": false,
+                        "available": false,
+                        "sceneAvailability": scene_availability_name(metadata.scene_availability),
+                        "summary": model.clone(),
+                    });
+                    primary_summary = Some((rendered.family.as_str(), model, scene));
+                }
+                all_pages.push(puml::output::RenderedArtifactOutput {
+                    name_hint: None,
+                    content: rendered.artifact.svg,
+                    artifact: Some(metadata),
+                });
+                continue;
+            }
+            Some(Err(diag)) => {
+                all_diagnostics.push(diagnostics::language_json(source, &diag));
+                return compile_error_json(source, all_diagnostics);
+            }
+            None => {}
+        }
         let parsed = match parse_with_pipeline_result_options(block.source, &options) {
             Ok(parsed) => parsed,
             Err(diag) => {
                 let shifted = blocks::shift_diagnostic_span(diag, block.offset);
-                all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+                all_diagnostics.push(diagnostics::language_json(source, &shifted));
                 return compile_error_json(source, all_diagnostics);
             }
         };
         for diag in &parsed.diagnostics {
             let shifted = blocks::shift_diagnostic_span(diag.clone(), block.offset);
-            all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+            all_diagnostics.push(diagnostics::language_json(source, &shifted));
         }
+        let family = puml::registry::diagram_family_for_ast(parsed.document.kind).as_str();
         let model = match normalize_family(parsed.document) {
             Ok(model) => model,
             Err(diag) => {
                 let shifted = blocks::shift_diagnostic_span(diag, block.offset);
-                all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+                all_diagnostics.push(diagnostics::language_json(source, &shifted));
                 return compile_error_json(source, all_diagnostics);
             }
         };
-        for warning in normalized_warnings(&model) {
+        for warning in diagnostics::model_warnings(&model) {
             let shifted = blocks::shift_diagnostic_span(warning.clone(), block.offset);
-            all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+            all_diagnostics.push(diagnostics::language_json(source, &shifted));
         }
         let artifacts = render_artifact_pages_from_model(&model);
         let pages = puml::output::render_output_pages_from_artifacts(
@@ -228,23 +230,14 @@ fn compile_json_for_frontend(source: &str, frontend: FrontendSelection) -> Strin
         );
         if primary_summary.is_none() {
             let model_summary = puml::normalized_model_summary_to_json(&model);
-            let family = model_summary["kind"]
-                .as_str()
-                .unwrap_or("unknown")
-                .to_ascii_lowercase();
             let scene_summary = puml::normalized_artifact_scene_summary_to_json(&model, &artifacts);
             primary_summary = Some((family, model_summary, scene_summary));
         }
         all_pages.extend(pages);
     }
 
-    let (family, model_summary, scene_summary) = primary_summary.unwrap_or_else(|| {
-        (
-            "unknown".to_string(),
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        )
-    });
+    let (family, model_summary, scene_summary) = primary_summary
+        .unwrap_or_else(|| ("unknown", serde_json::Value::Null, serde_json::Value::Null));
     serde_json::json!({
         "schema": "puml.compile",
         "schemaVersion": 1,
@@ -287,11 +280,7 @@ fn compile_error_json(source: &str, diagnostics: Vec<serde_json::Value>) -> Stri
 fn artifact_json(metadata: puml::output::RenderArtifactOutputMetadata) -> serde_json::Value {
     serde_json::json!({
         "format": metadata.format.extension(),
-        "sceneAvailability": match metadata.scene_availability {
-            puml::render_core::SceneAvailability::TypedScene => "TypedScene",
-            puml::render_core::SceneAvailability::NotMigrated => "NotMigrated",
-            puml::render_core::SceneAvailability::Unsupported => "Unsupported",
-        },
+        "sceneAvailability": scene_availability_name(metadata.scene_availability),
         "dimensions": metadata.dimensions.map(|dimensions| {
             serde_json::json!({
                 "width": dimensions.width,
@@ -308,6 +297,14 @@ fn artifact_json(metadata: puml::output::RenderArtifactOutputMetadata) -> serde_
         }),
         "diagnostics": metadata.diagnostics,
     })
+}
+
+fn scene_availability_name(availability: puml::render_core::SceneAvailability) -> &'static str {
+    match availability {
+        puml::render_core::SceneAvailability::TypedScene => "TypedScene",
+        puml::render_core::SceneAvailability::NotMigrated => "NotMigrated",
+        puml::render_core::SceneAvailability::Unsupported => "Unsupported",
+    }
 }
 
 fn detect_family_for_frontend(
@@ -378,65 +375,6 @@ fn frontend_selection_from_hint(raw: &str) -> Result<FrontendSelection, Diagnost
 
 fn diagnostic_to_js(diag: puml::Diagnostic) -> JsValue {
     JsValue::from_str(&diag.message)
-}
-
-fn diagnostic_to_language_json(source: &str, diagnostic: &Diagnostic) -> serde_json::Value {
-    let range = diagnostic.source.as_ref().map_or_else(
-        || {
-            diagnostic.span.map(|span| {
-                let (start_line, start_col) = offset_to_line_col(source, span.start);
-                let (end_line, end_col) = offset_to_line_col(source, span.end.max(span.start + 1));
-                serde_json::json!({
-                    "start": {
-                        "line": start_line,
-                        "column": start_col,
-                    },
-                    "end": {
-                        "line": end_line,
-                        "column": end_col,
-                    },
-                })
-            })
-        },
-        |origin| {
-            Some(serde_json::json!({
-                "start": {
-                    "line": origin.line,
-                    "column": origin.column,
-                },
-                "end": {
-                    "line": origin.line,
-                    "column": origin.column + origin.span.len().max(1),
-                },
-            }))
-        },
-    );
-
-    serde_json::json!({
-        "code": diagnostic_code(&diagnostic.message),
-        "severity": severity_name(diagnostic.severity),
-        "category": diagnostic_category(&diagnostic.message, diagnostic.severity).as_str(),
-        "message": diagnostic.message,
-        "file": diagnostic.source.as_ref().and_then(|s| s.file.clone()),
-        "source": diagnostic.source.as_ref().and_then(|s| s.source_name.clone()),
-        "includeStack": diagnostic
-            .source
-            .as_ref()
-            .map(|s| s.include_stack.clone())
-            .unwrap_or_default(),
-        "span": diagnostic.span.map(|span| serde_json::json!({
-            "start": span.start,
-            "end": span.end,
-        })),
-        "range": range,
-    })
-}
-
-fn severity_name(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Error => "error",
-        Severity::Warning => "warning",
-    }
 }
 
 fn semantic_tokens_json(source: &str) -> Vec<serde_json::Value> {

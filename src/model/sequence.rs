@@ -55,7 +55,7 @@ impl Default for SequenceDocument {
             caption: None,
             legend: None,
             skinparams: Vec::new(),
-            style: SequenceStyle::sequence_default(),
+            style: SequenceStyle::default(),
             footbox_visible: true,
             scale: None,
             legend_halign: LegendHAlign::default(),
