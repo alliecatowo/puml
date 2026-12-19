@@ -56,7 +56,6 @@ git rev-parse --abbrev-ref HEAD
 If docs/examples source markdown or `.puml` changed, re-render and commit artifacts:
 
 ```console
-for f in docs/examples/*.puml; do cargo run -- "$f"; done
 for f in docs/examples/*/*.puml; do [ -f "$f" ] && cargo run -- "$f"; done
 cargo run -- --from-markdown docs/examples/README.md --output docs/examples/README_snippet_1.svg
 cargo run -- --from-markdown --multi docs/examples/sequence/README.md
@@ -110,7 +109,6 @@ python3 ./scripts/render_check.py --fail-on-doc-drift --quiet
 python3 ./scripts/render_check.py --fail-on-doc-drift --quiet --output docs/benchmarks/render_check_latest.json
 
 # refresh committed docs example SVGs
-for f in docs/examples/*.puml; do cargo run -- "$f"; done
 for f in docs/examples/*/*.puml; do [ -f "$f" ] && cargo run -- "$f"; done
 cargo run -- --from-markdown docs/examples/README.md --output docs/examples/README_snippet_1.svg
 cargo run -- --from-markdown docs/examples/sequence/README.md --output docs/examples/sequence/README_snippet_1.svg
