@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "description": "Separate product integration acceptance fixtures and contracts for PUML Studio.",
+  "repoFixtures": {
+    "dep05": {
+      "path": "docs/examples/deployment/05_three_tier_cloud_onprem.puml",
+      "exampleId": "deployment/05_three_tier_cloud_onprem",
+      "waitText": "CDN",
+      "requiredLabels": ["CDN"],
+      "minNode13Px": 11.0,
+      "minLabelPx": 9.0
+    },
+    "dep06": {
+      "path": "docs/examples/deployment/06_kubernetes_pods_containers.puml",
+      "exampleId": "deployment/06_kubernetes_pods_containers",
+      "waitText": "sidecar-logger",
+      "requiredLabels": ["sidecar-logger"],
+      "minNode13Px": 11.0,
+      "minLabelPx": 9.0
+    },
+    "class14": {
+      "path": "docs/examples/class/14_nested_packages.puml",
+      "waitText": "UserService",
+      "titleText": "Package Structure",
+      "leftPackageText": "package repository",
+      "leftClassText": "repository::UserRepo",
+      "maxReframedScrollLeft": 120,
+      "minScrollDropFromDep05": 150,
+      "minNode13Px": 11.0
+    },
+    "multi_three": {
+      "path": "tests/fixtures/structure/multi_three.puml",
+      "expectedPages": [
+        {
+          "label": "Page 1 of 3",
+          "filename": "diagram-1.svg",
+          "mustContain": ["A", "B", "one"],
+          "mustExclude": ["two", "three"]
+        },
+        {
+          "label": "Page 2 of 3",
+          "filename": "diagram-2.svg",
+          "mustContain": ["B", "C", "two"],
+          "mustExclude": ["one", "three"]
+        },
+        {
+          "label": "Page 3 of 3",
+          "filename": "diagram-3.svg",
+          "mustContain": ["C", "A", "three"],
+          "mustExclude": ["one", "two"]
+        }
+      ]
+    }
+  },
+  "inlineFixtures": {
+    "newpage_two": {
+      "source": "@startuml\nAlice -> Bob: page-one\nnewpage\nAlice -> Bob: page-two\n@enduml\n",
+      "expectedPages": [
+        {
+          "label": "Page 1 of 2",
+          "filename": "diagram-1.svg",
+          "mustContain": ["Alice", "Bob", "page-one"],
+          "mustExclude": ["page-two"]
+        },
+        {
+          "label": "Page 2 of 2",
+          "filename": "diagram-2.svg",
+          "mustContain": ["Alice", "Bob", "page-two"],
+          "mustExclude": ["page-one"]
+        }
+      ]
+    },
+    "picouml_auto": {
+      "source": "@startpicouml\nAlice -> Bob: Hello PicoUML\nBob --> Alice: Hi Pico\n@endpicouml\n",
+      "mustContainNormalized": ["Alice", "Bob", "Hello PicoUML"],
+      "mustExclude": ["@0", "@10"]
+    },
+    "rel_include": {
+      "source": "@startuml\n!include sequence/01_basic.puml\n@enduml\n",
+      "expectedRelativeUrlPath": "examples/sequence/01_basic.puml",
+      "mustContainNormalized": ["Alice", "Bob", "Hello", "Hi there"]
+    },
+    "broken_xss": {
+      "source": "@startuml\nnode \"<img src=x onerror=window.__xss=1>\" {\n"
+    },
+    "broken_include_and_syntax": {
+      "source": "@startuml\n' contrast and mobile touch check\n!include does-not-exist-acceptance.puml\nnode \"Broken\" {\n"
+    },
+    "custom_draft": {
+      "source": "@startuml\ntitle Persisted Draft Check\nAlice -> Bob: Saved across reload\n@enduml\n",
+      "markerText": "Saved across reload"
+    }
+  },
+  "defaultDiagram": {
+    "expectedTexts": ["Welcome to puml", "Alice", "Bob", "Hello"],
+    "minLabelPx": 12.0
+  },
+  "responsiveViewports": [
+    { "name": "1440x900_dark", "width": 1440, "height": 900, "mobile": false, "colorScheme": "dark" },
+    { "name": "1440x900_light", "width": 1440, "height": 900, "mobile": false, "colorScheme": "light" },
+    { "name": "900x800_dark", "width": 900, "height": 800, "mobile": false, "colorScheme": "dark" },
+    { "name": "390x844_dark", "width": 390, "height": 844, "mobile": true, "colorScheme": "dark" },
+    { "name": "390x844_light", "width": 390, "height": 844, "mobile": true, "colorScheme": "light" },
+    { "name": "375x667_light", "width": 375, "height": 667, "mobile": true, "colorScheme": "light" }
+  ],
+  "mobileTouchTargetSelectors": [
+    ".diag-loc",
+    ".include-pill",
+    "#zoom-fit-btn",
+    ".site-nav .brand",
+    ".site-footer a"
+  ],
+  "requiredColdLoadAssets": [
+    "wasm/puml_wasm.js",
+    "wasm/puml_wasm_bg.wasm",
+    "js/wasm-renderer.js"
+  ]
+}

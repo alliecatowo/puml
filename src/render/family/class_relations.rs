@@ -204,17 +204,11 @@ fn snap_path_to_frame_boundaries(pts: &mut [(i32, i32)], frame_rects: &[ClassGro
             // the header band vertically.
             let overlaps_x = seg_x_min < frame.x + frame.w && seg_x_max > frame.x;
             if overlaps_x && seg_y >= header_top && seg_y < header_bot {
-                // Push segment below the header. Adjust both endpoints (they
-                // share the same y for a horizontal segment) and propagate the
-                // new y to adjacent segment endpoints to keep the polyline
-                // connected.
-                pts[i].1 = header_bot;
-                pts[i + 1].1 = header_bot;
-                if i > 0 {
-                    pts[i - 1].1 = header_bot;
-                }
-                if i + 2 < n {
-                    pts[i + 2].1 = header_bot;
+                // Only nudge interior horizontal segments; never mutate the
+                // start/end node anchors (`pts[0]` / `pts[n - 1]`).
+                if i > 0 && i + 1 < n - 1 {
+                    pts[i].1 = header_bot;
+                    pts[i + 1].1 = header_bot;
                 }
                 break;
             }
@@ -655,40 +649,87 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
             .map(|direction| format!(" data-uml-direction=\"{}\"", escape_text(direction)))
             .unwrap_or_default();
 
-        let mut ortho_pts: Option<Vec<(i32, i32)>> =
-            if relation.direction.is_none() && !relation.hidden {
-                ctx.edge_paths
-                    .get(&format!("r{rel_idx}"))
-                    .filter(|p| p.len() >= 2)
-                    .map(|p| {
-                        let mut raw: Vec<(i32, i32)> =
-                            p.iter().map(|&(px, py)| (px as i32, py as i32)).collect();
-                        // Ensure the router polyline is oriented from `from` → `to`
-                        // even if `normalize_relation_endpoints` swapped endpoints.
-                        if raw.len() >= 2 {
-                            let from_cx = from.x + from.w / 2;
-                            let from_cy = from.y + from.h / 2;
-                            let to_cx = to.x + to.w / 2;
-                            let to_cy = to.y + to.h / 2;
-                            let p0 = raw[0];
-                            let pn = *raw.last().unwrap_or(&p0);
-                            let d_norm = (p0.0 - from_cx).abs()
-                                + (p0.1 - from_cy).abs()
-                                + (pn.0 - to_cx).abs()
-                                + (pn.1 - to_cy).abs();
-                            let d_rev = (p0.0 - to_cx).abs()
-                                + (p0.1 - to_cy).abs()
-                                + (pn.0 - from_cx).abs()
-                                + (pn.1 - from_cy).abs();
-                            if d_rev < d_norm {
-                                raw.reverse();
-                            }
+        let usecase_prerouted = ctx.is_usecase_layout
+            && relation.direction.is_none()
+            && !relation.hidden
+            && ctx
+                .edge_paths
+                .get(&format!("r{rel_idx}"))
+                .is_some_and(|p| p.len() >= 2);
+
+        let mut ortho_pts: Option<Vec<(i32, i32)>> = if usecase_prerouted && actor_gen_override {
+            // Actor generalization uses exact pre-computed 2-point endpoints
+            // from `usecase::route_usecase_edges` and renders as a straight <line>.
+            if let Some(p) = ctx.edge_paths.get(&format!("r{rel_idx}")) {
+                if let (Some(&(sx, sy)), Some(&(ex, ey))) = (p.first(), p.last()) {
+                    x1 = sx.round() as i32;
+                    y1 = sy.round() as i32;
+                    x2 = ex.round() as i32;
+                    y2 = ey.round() as i32;
+                    from_anchor.x = x1;
+                    from_anchor.y = y1;
+                    to_anchor.x = x2;
+                    to_anchor.y = y2;
+                }
+            }
+            None
+        } else if usecase_prerouted {
+            // Dedicated usecase router already produced clean, non-crossing,
+            // header-clearing waypoints with fanned start ports — consume directly.
+            ctx.edge_paths
+                .get(&format!("r{rel_idx}"))
+                .map(|p| {
+                    p.iter()
+                        .map(|&(px, py)| (px.round() as i32, py.round() as i32))
+                        .collect::<Vec<_>>()
+                })
+                .inspect(|pts| {
+                    if let Some(&(sx, sy)) = pts.first() {
+                        x1 = sx;
+                        y1 = sy;
+                        from_anchor.x = x1;
+                        from_anchor.y = y1;
+                    }
+                    if let Some(&(ex, ey)) = pts.last() {
+                        x2 = ex;
+                        y2 = ey;
+                        to_anchor.x = x2;
+                        to_anchor.y = y2;
+                    }
+                })
+        } else if relation.direction.is_none() && !relation.hidden {
+            ctx.edge_paths
+                .get(&format!("r{rel_idx}"))
+                .filter(|p| p.len() >= 2)
+                .map(|p| {
+                    let mut raw: Vec<(i32, i32)> =
+                        p.iter().map(|&(px, py)| (px as i32, py as i32)).collect();
+                    // Ensure the router polyline is oriented from `from` → `to`
+                    // even if `normalize_relation_endpoints` swapped endpoints.
+                    if raw.len() >= 2 {
+                        let from_cx = from.x + from.w / 2;
+                        let from_cy = from.y + from.h / 2;
+                        let to_cx = to.x + to.w / 2;
+                        let to_cy = to.y + to.h / 2;
+                        let p0 = raw[0];
+                        let pn = *raw.last().unwrap_or(&p0);
+                        let d_norm = (p0.0 - from_cx).abs()
+                            + (p0.1 - from_cy).abs()
+                            + (pn.0 - to_cx).abs()
+                            + (pn.1 - to_cy).abs();
+                        let d_rev = (p0.0 - to_cx).abs()
+                            + (p0.1 - to_cy).abs()
+                            + (pn.0 - from_cx).abs()
+                            + (pn.1 - from_cy).abs();
+                        if d_rev < d_norm {
+                            raw.reverse();
                         }
-                        raw
-                    })
-            } else {
-                None
-            };
+                    }
+                    raw
+                })
+        } else {
+            None
+        };
         // For cross-rank class edges whose router path already exits and enters
         // top/bottom ports, preserve those vertical ports instead of letting
         // `pick_port` replace them with horizontal side ports (mirrors #1327
@@ -752,186 +793,170 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         } else {
             false
         };
-        if let Some(ref mut pts) = ortho_pts {
-            let (shift_x, shift_y) = if preserved_vertical_ports {
-                (0, 0)
-            } else {
-                (off_x, off_y)
-            };
-            if shift_x != 0 || shift_y != 0 {
-                for p in pts.iter_mut() {
-                    p.0 += shift_x;
-                    p.1 += shift_y;
+        if !usecase_prerouted {
+            if let Some(ref mut pts) = ortho_pts {
+                let (shift_x, shift_y) = if preserved_vertical_ports {
+                    (0, 0)
+                } else {
+                    (off_x, off_y)
+                };
+                if shift_x != 0 || shift_y != 0 {
+                    for p in pts.iter_mut() {
+                        p.0 += shift_x;
+                        p.1 += shift_y;
+                    }
                 }
             }
-        }
-        if let Some(row_port_pts) =
-            class_route_with_row_ports(from_anchor, to_anchor, ortho_pts.as_deref())
-        {
-            ortho_pts = Some(row_port_pts);
-        }
-        // #1291: If the actor-generalization port override fired, discard the
-        // pre-computed ortho path.  The layout engine routed the edge using the
-        // old lateral ports, so its waypoints are wrong for the new vertical
-        // head/feet routing.  Dropping ortho_pts causes the fallback <line>
-        // branch below to be used, drawing a clean straight vertical line.
-        if actor_gen_override {
-            ortho_pts = None;
+            if let Some(row_port_pts) =
+                class_route_with_row_ports(from_anchor, to_anchor, ortho_pts.as_deref())
+            {
+                ortho_pts = Some(row_port_pts);
+            }
+            // #1291: If the actor-generalization port override fired, discard the
+            // pre-computed ortho path.  The layout engine routed the edge using the
+            // old lateral ports, so its waypoints are wrong for the new vertical
+            // head/feet routing.  Dropping ortho_pts causes the fallback <line>
+            // branch below to be used, drawing a clean straight vertical line.
+            if actor_gen_override {
+                ortho_pts = None;
+            }
         }
 
         let (label_mx, label_my);
+        let mut longest_seg_vertical = false;
 
         if let Some(ref mut pts) = ortho_pts {
-            // Snap path endpoints to the actual rendered node ports.
-            if let Some(first) = pts.first_mut() {
-                *first = (x1, y1);
-            }
-            if let Some(last) = pts.last_mut() {
-                *last = (x2, y2);
-            }
-            // Perpendicular stub enforcement.  After snapping the endpoint
-            // anchors above, the first segment (pts[0]→pts[1]) must be
-            // perpendicular to the source side and the last segment
-            // (pts[cn-2]→pts[cn-1]) must be perpendicular to the target
-            // side.  When the snap shifts an endpoint laterally, the
-            // router-emitted penultimate waypoint still sits at the
-            // un-shifted axis, leaving the stub diagonal — visually the
-            // arrowhead "grazes" the box border instead of pointing into the
-            // side at 90°.  Align the off-axis coordinate of the
-            // second/penultimate waypoint to the endpoint:
-            //
-            //   Top/Bottom side → outward normal is vertical → segment must
-            //     be vertical → match x to endpoint x.
-            //   Left/Right side → outward normal is horizontal → segment
-            //     must be horizontal → match y to endpoint y.
-            //
-            // For cn == 3 the single interior waypoint must satisfy both the
-            // source-side and target-side stub.  When the two sides are on
-            // the same axis (both vertical or both horizontal), inject an
-            // extra waypoint so we get a U-shaped bend.  When the two sides
-            // are perpendicular, the single interior point becomes the
-            // natural L-corner.
-            let cn = pts.len();
-            if cn >= 3 && !from_anchor.is_row_port && !to_anchor.is_row_port {
-                let src_axis_vertical =
-                    matches!(from_anchor.side, ClassPortSide::Top | ClassPortSide::Bottom);
-                let tgt_axis_vertical =
-                    matches!(to_anchor.side, ClassPortSide::Top | ClassPortSide::Bottom);
-                if cn == 3 {
-                    let (p0x, p0y) = pts[0];
-                    let (p2x, p2y) = pts[2];
-                    match (src_axis_vertical, tgt_axis_vertical) {
-                        (true, true) => {
-                            if p0x == p2x {
-                                pts[1].0 = p0x;
-                            } else {
-                                let bend_y = pts[1].1;
-                                pts[1] = (p0x, bend_y);
-                                pts.insert(2, (p2x, bend_y));
+            if !usecase_prerouted {
+                // Snap path endpoints to the actual rendered node ports.
+                if let Some(first) = pts.first_mut() {
+                    *first = (x1, y1);
+                }
+                if let Some(last) = pts.last_mut() {
+                    *last = (x2, y2);
+                }
+                // Perpendicular stub enforcement.
+                let cn = pts.len();
+                if cn >= 3 && !from_anchor.is_row_port && !to_anchor.is_row_port {
+                    let src_axis_vertical =
+                        matches!(from_anchor.side, ClassPortSide::Top | ClassPortSide::Bottom);
+                    let tgt_axis_vertical =
+                        matches!(to_anchor.side, ClassPortSide::Top | ClassPortSide::Bottom);
+                    if cn == 3 {
+                        let (p0x, p0y) = pts[0];
+                        let (p2x, p2y) = pts[2];
+                        match (src_axis_vertical, tgt_axis_vertical) {
+                            (true, true) => {
+                                if p0x == p2x {
+                                    pts[1].0 = p0x;
+                                } else {
+                                    let bend_y = pts[1].1;
+                                    pts[1] = (p0x, bend_y);
+                                    pts.insert(2, (p2x, bend_y));
+                                }
+                            }
+                            (false, false) => {
+                                if p0y == p2y {
+                                    pts[1].1 = p0y;
+                                } else {
+                                    let bend_x = pts[1].0;
+                                    pts[1] = (bend_x, p0y);
+                                    pts.insert(2, (bend_x, p2y));
+                                }
+                            }
+                            (true, false) => {
+                                pts[1] = (p0x, p2y);
+                            }
+                            (false, true) => {
+                                pts[1] = (p2x, p0y);
                             }
                         }
-                        (false, false) => {
-                            if p0y == p2y {
-                                pts[1].1 = p0y;
-                            } else {
-                                let bend_x = pts[1].0;
-                                pts[1] = (bend_x, p0y);
-                                pts.insert(2, (bend_x, p2y));
-                            }
-                        }
-                        (true, false) => {
-                            pts[1] = (p0x, p2y);
-                        }
-                        (false, true) => {
-                            pts[1] = (p2x, p0y);
-                        }
-                    }
-                } else {
-                    let (p0x, p0y) = pts[0];
-                    let cn_now = pts.len();
-                    let (pnx, pny) = pts[cn_now - 1];
-                    if src_axis_vertical {
-                        pts[1].0 = p0x;
                     } else {
-                        pts[1].1 = p0y;
-                    }
-                    if tgt_axis_vertical {
-                        pts[cn_now - 2].0 = pnx;
-                    } else {
-                        pts[cn_now - 2].1 = pny;
-                    }
-                }
-            }
-            // For class diagrams with diamond markers attached flush to the
-            // box border, keep the first/last horizontal bend strictly beyond
-            // the 14px diamond glyph so the horizontal segment never exits
-            // through the middle of the diamond.
-            if preserved_vertical_ports && pts.len() >= 4 && (y2 - y1).abs() >= 28 {
-                let start_diamond = matches!(
-                    normalized_arrow.start_marker(),
-                    Some(
-                        FamilyRelationEndpointMarker::DiamondFilled
-                            | FamilyRelationEndpointMarker::DiamondOpen
-                    )
-                );
-                let end_diamond = matches!(
-                    normalized_arrow.end_marker(),
-                    Some(
-                        FamilyRelationEndpointMarker::DiamondFilled
-                            | FamilyRelationEndpointMarker::DiamondOpen
-                    )
-                );
-                if start_diamond && pts[1].1 == pts[2].1 {
-                    match from_anchor.side {
-                        ClassPortSide::Bottom => {
-                            let min_bend_y = (y1 + 16).min(y2 - 12);
-                            if pts[1].1 < min_bend_y && min_bend_y > y1 {
-                                pts[1].1 = min_bend_y;
-                                pts[2].1 = min_bend_y;
-                            }
+                        let (p0x, p0y) = pts[0];
+                        let cn_now = pts.len();
+                        let (pnx, pny) = pts[cn_now - 1];
+                        if src_axis_vertical {
+                            pts[1].0 = p0x;
+                        } else {
+                            pts[1].1 = p0y;
                         }
-                        ClassPortSide::Top => {
-                            let max_bend_y = (y1 - 16).max(y2 + 12);
-                            if pts[1].1 > max_bend_y && max_bend_y < y1 {
-                                pts[1].1 = max_bend_y;
-                                pts[2].1 = max_bend_y;
-                            }
+                        if tgt_axis_vertical {
+                            pts[cn_now - 2].0 = pnx;
+                        } else {
+                            pts[cn_now - 2].1 = pny;
                         }
-                        _ => {}
                     }
                 }
-                let n = pts.len();
-                if end_diamond && pts[n - 3].1 == pts[n - 2].1 {
-                    match to_anchor.side {
-                        ClassPortSide::Top => {
-                            let max_bend_y = (y2 - 16).max(y1 + 12);
-                            if pts[n - 2].1 > max_bend_y && max_bend_y < y2 {
-                                pts[n - 3].1 = max_bend_y;
-                                pts[n - 2].1 = max_bend_y;
+                // For class diagrams with diamond markers attached flush to the
+                // box border, keep the first/last horizontal bend strictly beyond
+                // the 14px diamond glyph so the horizontal segment never exits
+                // through the middle of the diamond.
+                if preserved_vertical_ports && pts.len() >= 4 && (y2 - y1).abs() >= 28 {
+                    let start_diamond = matches!(
+                        normalized_arrow.start_marker(),
+                        Some(
+                            FamilyRelationEndpointMarker::DiamondFilled
+                                | FamilyRelationEndpointMarker::DiamondOpen
+                        )
+                    );
+                    let end_diamond = matches!(
+                        normalized_arrow.end_marker(),
+                        Some(
+                            FamilyRelationEndpointMarker::DiamondFilled
+                                | FamilyRelationEndpointMarker::DiamondOpen
+                        )
+                    );
+                    if start_diamond && pts[1].1 == pts[2].1 {
+                        match from_anchor.side {
+                            ClassPortSide::Bottom => {
+                                let min_bend_y = (y1 + 16).min(y2 - 12);
+                                if pts[1].1 < min_bend_y && min_bend_y > y1 {
+                                    pts[1].1 = min_bend_y;
+                                    pts[2].1 = min_bend_y;
+                                }
                             }
-                        }
-                        ClassPortSide::Bottom => {
-                            let min_bend_y = (y2 + 16).min(y1 - 12);
-                            if pts[n - 2].1 < min_bend_y && min_bend_y > y2 {
-                                pts[n - 3].1 = min_bend_y;
-                                pts[n - 2].1 = min_bend_y;
+                            ClassPortSide::Top => {
+                                let max_bend_y = (y1 - 16).max(y2 + 12);
+                                if pts[1].1 > max_bend_y && max_bend_y < y1 {
+                                    pts[1].1 = max_bend_y;
+                                    pts[2].1 = max_bend_y;
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
+                    }
+                    let n = pts.len();
+                    if end_diamond && pts[n - 3].1 == pts[n - 2].1 {
+                        match to_anchor.side {
+                            ClassPortSide::Top => {
+                                let max_bend_y = (y2 - 16).max(y1 + 12);
+                                if pts[n - 2].1 > max_bend_y && max_bend_y < y2 {
+                                    pts[n - 3].1 = max_bend_y;
+                                    pts[n - 2].1 = max_bend_y;
+                                }
+                            }
+                            ClassPortSide::Bottom => {
+                                let min_bend_y = (y2 + 16).min(y1 - 12);
+                                if pts[n - 2].1 < min_bend_y && min_bend_y > y2 {
+                                    pts[n - 3].1 = min_bend_y;
+                                    pts[n - 2].1 = min_bend_y;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
-            }
-            // #1292: For usecase diagrams, snap edge paths that cross system-boundary
-            // frame top borders.
-            if ctx.is_usecase_layout {
-                snap_path_to_frame_boundaries(pts, &ctx.group_frame_rects);
-                // #1484: Remove U-turn waypoints that cause edges to extend far
-                // outside the expected routing area.  When the channel router
-                // produces a path like A→B→C where B.x greatly overshoots both
-                // A.x and C.x (or undershoots), replace the detour with the
-                // simpler L-route A→C.  This collapses redundant horizontal
-                // detours without changing the endpoints.
-                remove_horizontal_uturn_waypoints(pts);
+                // #1292: For usecase diagrams, snap edge paths that cross system-boundary
+                // frame top borders.
+                if ctx.is_usecase_layout {
+                    snap_path_to_frame_boundaries(pts, &ctx.group_frame_rects);
+                    // #1484: Remove U-turn waypoints that cause edges to extend far
+                    // outside the expected routing area.  When the channel router
+                    // produces a path like A→B→C where B.x greatly overshoots both
+                    // A.x and C.x (or undershoots), replace the detour with the
+                    // simpler L-route A→C.  This collapses redundant horizontal
+                    // detours without changing the endpoints.
+                    remove_horizontal_uturn_waypoints(pts);
+                }
             }
             // ── Splines-mode dispatch (#1412) ────────────────────────────────
             // When EdgeRouting::Splines is active, attempt the spline-native
@@ -1033,7 +1058,11 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                         (bx - ax).pow(2) + (by_ - ay).pow(2)
                     });
                 match longest_seg {
-                    Some(seg) => ((seg[0].0 + seg[1].0) / 2, (seg[0].1 + seg[1].1) / 2 - 12),
+                    Some(seg) => {
+                        longest_seg_vertical =
+                            (seg[1].1 - seg[0].1).abs() > (seg[1].0 - seg[0].0).abs();
+                        ((seg[0].0 + seg[1].0) / 2, (seg[0].1 + seg[1].1) / 2 - 12)
+                    }
                     None => ((x1 + x2) / 2, (y1 + y2) / 2 - 12),
                 }
             };
@@ -1236,7 +1265,15 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
             let (lx, ly) = if let Some(&(ox, oy)) = ctx.label_override.get(&rel_idx) {
                 (ox, oy)
             } else if ortho_pts.is_some() {
-                if edge_dy.abs() > edge_dx.abs() {
+                if usecase_prerouted {
+                    if longest_seg_vertical {
+                        // Centered on vertical segment (backing rect interrupts stroke cleanly).
+                        (label_mx, label_my + 16)
+                    } else {
+                        // Cleanly above horizontal segment.
+                        (label_mx, label_my + 4)
+                    }
+                } else if edge_dy.abs() > edge_dx.abs() {
                     (label_mx + 14, label_my)
                 } else {
                     (label_mx, label_my - 14)
@@ -1293,7 +1330,13 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
                 if let Some(&(ox, oy)) = ctx.label_override.get(&rel_idx) {
                     (ox, oy, false)
                 } else if ortho_pts.is_some() {
-                    if edge_dy.abs() > edge_dx.abs() {
+                    if usecase_prerouted {
+                        if longest_seg_vertical {
+                            (label_mx, label_my + 16, true)
+                        } else {
+                            (label_mx, label_my + 4, false)
+                        }
+                    } else if edge_dy.abs() > edge_dx.abs() {
                         // Vertical ortho edge: start at the arclength midpoint, centred
                         // on the edge. class_nudge_label_x will push right only if the
                         // label would actually overlap a node box.

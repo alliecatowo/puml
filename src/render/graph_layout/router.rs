@@ -1,6 +1,7 @@
 use super::NodeSize;
 use crate::render::layout_constants::{
     COMPONENT_BOX_HEIGHT, COMPONENT_BOX_WIDTH, EDGE_PORT_FAN_MAX_SHIFT, EDGE_PORT_FAN_SPACING,
+    PKG_TAB_HEIGHT,
 };
 use std::collections::BTreeMap;
 
@@ -45,6 +46,9 @@ impl Router for ChannelRouter {
         // Build node lookup map.
         let node_by_id: BTreeMap<&str, &NodeSize> =
             nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+        let has_nested_groups = nodes
+            .iter()
+            .any(|n| n.parent.as_deref().is_some_and(|p| p.contains("::")));
 
         // Compute node ranks from positions (y is consistent per rank in our layout).
         // Map unique y values → rank index (sorted ascending).
@@ -835,10 +839,19 @@ impl Router for ChannelRouter {
                     // inter-rank boundary — the frame top (gy) may be above `bot` yet
                     // the header band still crosses the channel region.
                     let mut result = clamped;
-                    for &(_, gy, _, _) in group_bounds.values() {
+                    for (group_id, &(_, gy, _, _)) in group_bounds {
                         let header_bottom = gy + self.options.package_header_clearance;
-                        // Push whenever result lies within the header band [gy, header_bottom].
-                        if result > gy && result < header_bottom {
+                        if has_nested_groups && !group_id.contains("::") && gy >= bot {
+                            // A top-level cluster header may cross the rank channel.
+                            // Keep horizontal routes below the dark tab, including
+                            // routes that would otherwise lie exactly on its top edge.
+                            let dark_bar_bottom = gy + PKG_TAB_HEIGHT as f64;
+                            if result >= gy - 2.0 && result <= header_bottom + 2.0 {
+                                let pushed = (dark_bar_bottom + 4.0 + track as f64 * 5.0)
+                                    .min(next_top - 4.0);
+                                result = result.max(pushed);
+                            }
+                        } else if result > gy && result < header_bottom {
                             // Push below the header band; re-clamp to the inter-rank
                             // gap ceiling so we don't overshoot the target row.
                             let pushed = (header_bottom + 4.0).min(next_top - 4.0);

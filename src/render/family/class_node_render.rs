@@ -177,8 +177,11 @@ pub(super) fn render_class_node(
         FamilyNodeKind::Actor | FamilyNodeKind::BusinessActor
     ) {
         let cx = x + w / 2;
-        let fig_cy = y + 21;
-        if matches!(node.kind, FamilyNodeKind::BusinessActor) {
+        let is_business_actor = matches!(node.kind, FamilyNodeKind::BusinessActor);
+        // BusinessActor draws a rounded-rect border around the glyph starting at `y`,
+        // so inset the stick figure by 6px vertically to clear the top border.
+        let fig_cy = if is_business_actor { y + 27 } else { y + 21 };
+        if is_business_actor {
             out.push_str(&format!(
                 "<rect class=\"uml-business-actor\" data-uml-kind=\"business-actor\" x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"10\" ry=\"10\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{}\"{}/>",
                 fill,
@@ -193,9 +196,11 @@ pub(super) fn render_class_node(
             ActorStyle::Awesome => render_actor_awesome_figure(out, cx, fig_cy, stroke),
             ActorStyle::Hollow => render_actor_hollow_figure(out, cx, fig_cy, stroke),
         }
+        // Stick feet terminate at fig_cy + 21 (y+42 for Actor, y+48 for BusinessActor).
+        // SVG text baseline at fig_cy + 35 places 13px capitals cleanly 4px below feet.
         let name_y = match class_style.actor_style {
-            ActorStyle::Stick => fig_cy + 27, // feet end at fig_cy+23; 4px gap
-            ActorStyle::Awesome | ActorStyle::Hollow => fig_cy + 42, // bulkier silhouette
+            ActorStyle::Stick => fig_cy + 35,
+            ActorStyle::Awesome | ActorStyle::Hollow => fig_cy + 44, // bulkier silhouette
         };
         out.push_str(&format!(
             "<text x=\"{cx}\" y=\"{name_y}\" text-anchor=\"middle\" font-family=\"{}\" font-size=\"{}\" font-weight=\"600\" fill=\"{}\">{name}</text>",

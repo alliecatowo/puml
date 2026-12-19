@@ -7,6 +7,9 @@
 [![docs site](https://github.com/alliecatowo/puml/actions/workflows/pages.yml/badge.svg)](https://github.com/alliecatowo/puml/actions/workflows/pages.yml)
 [![release](https://img.shields.io/github/v/release/alliecatowo/puml?color=0ea5e9)](https://github.com/alliecatowo/puml/releases/latest)
 [![license: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
+[![crates.io](https://img.shields.io/crates/v/puml?color=e6772e)](https://crates.io/crates/puml)
+[![docs.rs](https://img.shields.io/docsrs/puml)](https://docs.rs/puml)
+[![Open VSX](https://img.shields.io/open-vsx/v/alliecatowo/puml-vscode?label=open%20vsx&color=a60ee5)](https://open-vsx.org/extension/alliecatowo/puml-vscode)
 [![docs](https://img.shields.io/badge/docs-alliecatowo.github.io%2Fpuml-16a34a)](https://alliecatowo.github.io/puml/)
 
 **puml** is a fast, offline-first PlantUML-compatible diagram renderer written in Rust.
