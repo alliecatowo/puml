@@ -346,7 +346,7 @@ Full breakdown with sequence, lifecycle, class, and parity diagrams:
 <details>
 <summary><b>Development setup</b></summary>
 
-Prerequisites: Rust 1.78+ stable — [rustup.rs](https://rustup.rs)
+Prerequisites: Rust 1.88+ stable — [rustup.rs](https://rustup.rs)
 
 ```bash
 git clone https://github.com/alliecatowo/puml.git

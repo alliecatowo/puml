@@ -162,3 +162,13 @@ fn pr_gate_workflow_mirrors_check_all_guardrails() {
          so PRs catch failures locally instead of breaking main after merge."
     );
 }
+
+#[test]
+fn readme_states_the_crate_minimum_rust_version() {
+    let readme = fs::read_to_string(repo_path("README.md")).expect("failed to read README.md");
+    let expected = format!("Rust {}+", env!("CARGO_PKG_RUST_VERSION"));
+    assert!(
+        readme.contains(&expected),
+        "README.md must state `{expected}`"
+    );
+}

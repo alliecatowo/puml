@@ -1,8 +1,0 @@
-@startuml
-' New-style activity repeat.
-start
-repeat
-  :action;
-repeat while (condition?) is (yes)
-stop
-@enduml

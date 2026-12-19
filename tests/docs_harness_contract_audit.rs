@@ -33,7 +33,7 @@ fn codex_workflow_doc_has_codex_claude_runbook_and_gallery_refresh_commands() {
         "./scripts/harness-check.sh",
         "./scripts/autonomy-check.sh --quick",
         "./scripts/autonomy-check.sh",
-        "for f in docs/examples/*.puml; do cargo run -- \"$f\"; done",
+        "for f in docs/examples/*/*.puml; do [ -f \"$f\" ] && cargo run -- \"$f\"; done",
         "cargo run -- --from-markdown --multi docs/examples/sequence/README.md",
         "--fail-on-doc-drift",
     ] {

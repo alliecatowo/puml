@@ -6,9 +6,18 @@ use puml::model::{FamilyNodeKind, NormalizedDocument};
 
 #[test]
 fn activity_ch06_if_else_renders_both_branch_guards_on_arrows() {
-    let svg = puml::render_source_to_svg(include_str!(
-        "../docs/examples/activity_new/02_if_else.puml"
-    ))
+    let svg = puml::render_source_to_svg(
+        r#"@startuml
+start
+if (condition?) then (yes)
+  :action A;
+else (no)
+  :action B;
+endif
+stop
+@enduml
+"#,
+    )
     .expect("render activity-new if/else guards");
 
     assert!(

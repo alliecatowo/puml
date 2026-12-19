@@ -29,7 +29,6 @@ python3 ./scripts/render_check.py --quick --quiet --fail-on-doc-drift
 
 ```console
 # source-file examples
-for f in docs/examples/*.puml; do cargo run -- "$f"; done
 for f in docs/examples/*/*.puml; do [ -f "$f" ] && cargo run -- "$f"; done
 
 # markdown fenced snippet artifacts

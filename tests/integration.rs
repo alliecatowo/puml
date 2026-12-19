@@ -1004,9 +1004,19 @@ fn mermaid_erdiagram_fixture_checks_and_renders_nonempty_svg() {
 
 #[test]
 fn docs_examples_svg_corpus_matches_renderer() {
-    for stem in ["basic_hello", "groups_notes", "lifecycle_autonumber"] {
-        let puml_path = format!("{}/docs/examples/{stem}.puml", env!("CARGO_MANIFEST_DIR"));
-        let svg_path = format!("{}/docs/examples/{stem}.svg", env!("CARGO_MANIFEST_DIR"));
+    for stem in [
+        "00_basic_hello",
+        "groups_notes_demo",
+        "lifecycle_autonumber",
+    ] {
+        let puml_path = format!(
+            "{}/docs/examples/sequence/{stem}.puml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let svg_path = format!(
+            "{}/docs/examples/sequence/{stem}.svg",
+            env!("CARGO_MANIFEST_DIR")
+        );
         let source = fs::read_to_string(&puml_path).expect("example source");
         let expected_svg = fs::read_to_string(&svg_path).expect("example svg");
         let actual_svg = render_source_to_svg(&source).expect("rendered svg");

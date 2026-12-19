@@ -69,7 +69,7 @@ Skip this section for pure-refactor / docs / CI PRs.
 - [ ] `cargo fmt --check` passes
 - [ ] `python3 scripts/render_check.py --fail-on-doc-drift` passes
 - [ ] Visual baselines re-blessed where intentional change: `cargo test --release --test visual_regression bless_baselines -- --ignored`
-- [ ] Regenerated affected `docs/examples/*.svg` and `docs/diagrams/*.svg`
+- [ ] Regenerated affected `docs/examples/**/*.svg` and `docs/diagrams/*.svg`
 - [ ] Multimodal verification: rendered the affected fixture to PNG and looked at it myself
 
 ## Self-review checklist

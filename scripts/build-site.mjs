@@ -25,7 +25,6 @@ const stdlibDst = path.join(repoRoot, 'site', 'static', 'stdlib');
 
 const PRETTY_FAMILY = {
   activity: 'Activity',
-  activity_new: 'Activity (new syntax)',
   activity_old: 'Activity (legacy)',
   archimate: 'ArchiMate',
   c4: 'C4',
