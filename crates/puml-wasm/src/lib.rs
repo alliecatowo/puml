@@ -1,14 +1,18 @@
 //! In-browser puml renderer. Exposes `render_svg` / `render_svgs` to JS via
 //! wasm-bindgen so the studio editor can render diagrams without a backend.
 
+mod blocks;
+#[cfg(test)]
+mod tests;
+
 use puml::ast::DiagramKind;
-use puml::diagnostic::Severity;
-use puml::language_service::{
-    diagnostics_with_options, language_service_surface_json, semantic_tokens, SemanticTokenKind,
+use puml::diagnostic::{
+    diagnostic_category, diagnostic_code, normalized_warnings, offset_to_line_col, Severity,
 };
+use puml::language_service::{language_service_surface_json, semantic_tokens, SemanticTokenKind};
 use puml::{
-    normalize_family, parse_with_pipeline_options, render_artifact_pages_from_model, Diagnostic,
-    FrontendSelection, ParsePipelineOptions,
+    normalize_family, parse_with_pipeline_options, parse_with_pipeline_result_options,
+    render_artifact_pages_from_model, Diagnostic, FrontendSelection, ParsePipelineOptions,
 };
 use wasm_bindgen::prelude::*;
 
@@ -145,83 +149,139 @@ fn render_artifacts_for_frontend(
     source: &str,
     frontend: FrontendSelection,
 ) -> Result<Vec<puml::render::RenderArtifact>, Diagnostic> {
+    let block_slices = blocks::split_blocks_for_frontend(source, frontend)?;
+    let options = wasm_parse_options(frontend);
+    let mut artifacts = Vec::new();
+    for block in block_slices {
+        artifacts.extend(render_block_artifacts(block, frontend, &options)?);
+    }
+    Ok(artifacts)
+}
+
+fn render_block_artifacts(
+    block: blocks::BlockSlice<'_>,
+    frontend: FrontendSelection,
+    options: &ParsePipelineOptions,
+) -> Result<Vec<puml::render::RenderArtifact>, Diagnostic> {
     if matches!(
         frontend,
         FrontendSelection::Auto | FrontendSelection::Plantuml
     ) {
-        if let Some(result) = puml::specialized::try_render_specialized(source) {
-            return result.map(|svg| vec![puml::render::RenderArtifact::svg_only(svg)]);
+        if let Some(result) = puml::specialized::try_render_specialized(block.source) {
+            return result
+                .map(|svg| vec![puml::render::RenderArtifact::svg_only(svg)])
+                .map_err(|diag| blocks::shift_diagnostic_span(diag, block.offset));
         }
     }
 
-    let document = parse_with_pipeline_options(source, &wasm_parse_options(frontend))?;
-    let model = normalize_family(document)?;
+    let document = parse_with_pipeline_options(block.source, options)
+        .map_err(|diag| blocks::shift_diagnostic_span(diag, block.offset))?;
+    let model = normalize_family(document)
+        .map_err(|diag| blocks::shift_diagnostic_span(diag, block.offset))?;
     Ok(render_artifact_pages_from_model(&model))
 }
 
 fn compile_json_for_frontend(source: &str, frontend: FrontendSelection) -> String {
     let options = wasm_parse_options(frontend);
-    let diagnostics = diagnostics_with_options(source, &options)
-        .diagnostics
-        .iter()
-        .map(language_diagnostic_json)
-        .collect::<Vec<_>>();
+    let block_slices = match blocks::split_blocks_for_frontend(source, frontend) {
+        Ok(slices) => slices,
+        Err(diag) => {
+            return compile_error_json(source, vec![diagnostic_to_language_json(source, &diag)]);
+        }
+    };
 
-    match parse_with_pipeline_options(source, &options).and_then(normalize_family) {
-        Ok(model) => {
-            let artifacts = render_artifact_pages_from_model(&model);
-            let pages = puml::output::render_output_pages_from_artifacts(
-                &model,
-                &artifacts,
-                puml::output::OutputFormat::Svg,
-                None,
-            );
+    let mut all_pages = Vec::new();
+    let mut all_diagnostics = Vec::new();
+    let mut primary_summary: Option<(String, serde_json::Value, serde_json::Value)> = None;
+
+    for block in block_slices {
+        let parsed = match parse_with_pipeline_result_options(block.source, &options) {
+            Ok(parsed) => parsed,
+            Err(diag) => {
+                let shifted = blocks::shift_diagnostic_span(diag, block.offset);
+                all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+                return compile_error_json(source, all_diagnostics);
+            }
+        };
+        for diag in &parsed.diagnostics {
+            let shifted = blocks::shift_diagnostic_span(diag.clone(), block.offset);
+            all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+        }
+        let model = match normalize_family(parsed.document) {
+            Ok(model) => model,
+            Err(diag) => {
+                let shifted = blocks::shift_diagnostic_span(diag, block.offset);
+                all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+                return compile_error_json(source, all_diagnostics);
+            }
+        };
+        for warning in normalized_warnings(&model) {
+            let shifted = blocks::shift_diagnostic_span(warning.clone(), block.offset);
+            all_diagnostics.push(diagnostic_to_language_json(source, &shifted));
+        }
+        let artifacts = render_artifact_pages_from_model(&model);
+        let pages = puml::output::render_output_pages_from_artifacts(
+            &model,
+            &artifacts,
+            puml::output::OutputFormat::Svg,
+            None,
+        );
+        if primary_summary.is_none() {
             let model_summary = puml::normalized_model_summary_to_json(&model);
             let family = model_summary["kind"]
                 .as_str()
                 .unwrap_or("unknown")
                 .to_ascii_lowercase();
-            serde_json::json!({
-                "schema": "puml.compile",
-                "schemaVersion": 1,
-                "ok": true,
-                "family": family,
-                "pageCount": pages.len(),
-                "pages": pages.iter().enumerate().map(|(index, page)| {
-                    serde_json::json!({
-                        "index": index,
-                        "format": "svg",
-                        "mediaType": "image/svg+xml",
-                        "svg": page.content,
-                        "artifact": page.artifact.map(artifact_json),
-                    })
-                }).collect::<Vec<_>>(),
-                "model": model_summary,
-                "scene": puml::normalized_artifact_scene_summary_to_json(&model, &artifacts),
-                "diagnostics": diagnostics,
-                "semanticTokens": semantic_tokens_json(source),
-                "languageService": language_service_surface_json(),
-            })
-            .to_string()
+            let scene_summary = puml::normalized_artifact_scene_summary_to_json(&model, &artifacts);
+            primary_summary = Some((family, model_summary, scene_summary));
         }
-        Err(diag) => serde_json::json!({
-            "schema": "puml.compile",
-            "schemaVersion": 1,
-            "ok": false,
-            "family": "unknown",
-            "pageCount": 0,
-            "pages": [],
-            "diagnostics": if diagnostics.is_empty() {
-                vec![serde_json::to_value(diag.to_json_with_source(source))
-                    .expect("diagnostic json serializes")]
-            } else {
-                diagnostics
-            },
-            "semanticTokens": semantic_tokens_json(source),
-            "languageService": language_service_surface_json(),
-        })
-        .to_string(),
+        all_pages.extend(pages);
     }
+
+    let (family, model_summary, scene_summary) = primary_summary.unwrap_or_else(|| {
+        (
+            "unknown".to_string(),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        )
+    });
+    serde_json::json!({
+        "schema": "puml.compile",
+        "schemaVersion": 1,
+        "ok": true,
+        "family": family,
+        "pageCount": all_pages.len(),
+        "pages": all_pages.iter().enumerate().map(|(index, page)| {
+            serde_json::json!({
+                "index": index,
+                "format": "svg",
+                "mediaType": "image/svg+xml",
+                "svg": page.content,
+                "artifact": page.artifact.map(artifact_json),
+            })
+        }).collect::<Vec<_>>(),
+        "model": model_summary,
+        "scene": scene_summary,
+        "diagnostics": all_diagnostics,
+        "semanticTokens": semantic_tokens_json(source),
+        "languageService": language_service_surface_json(),
+    })
+    .to_string()
+}
+
+fn compile_error_json(source: &str, diagnostics: Vec<serde_json::Value>) -> String {
+    serde_json::json!({
+        "schema": "puml.compile",
+        "schemaVersion": 1,
+        "ok": false,
+        "family": "unknown",
+        "pageCount": 0,
+        "pages": [],
+        "diagnostics": diagnostics,
+        "semanticTokens": semantic_tokens_json(source),
+        "languageService": language_service_surface_json(),
+    })
+    .to_string()
 }
 
 fn artifact_json(metadata: puml::output::RenderArtifactOutputMetadata) -> serde_json::Value {
@@ -254,7 +314,13 @@ fn detect_family_for_frontend(
     source: &str,
     frontend: FrontendSelection,
 ) -> Result<puml::DiagramFamily, Diagnostic> {
-    let document = parse_with_pipeline_options(source, &wasm_parse_options(frontend))?;
+    let block_slices = blocks::split_blocks_for_frontend(source, frontend)?;
+    let first = block_slices
+        .first()
+        .copied()
+        .unwrap_or(blocks::BlockSlice { source, offset: 0 });
+    let document = parse_with_pipeline_options(first.source, &wasm_parse_options(frontend))
+        .map_err(|diag| blocks::shift_diagnostic_span(diag, first.offset))?;
     Ok(match document.kind {
         DiagramKind::Sequence => puml::DiagramFamily::Sequence,
         DiagramKind::Class => puml::DiagramFamily::Class,
@@ -314,31 +380,55 @@ fn diagnostic_to_js(diag: puml::Diagnostic) -> JsValue {
     JsValue::from_str(&diag.message)
 }
 
-fn language_diagnostic_json(
-    diagnostic: &puml::language_service::LanguageDiagnostic,
-) -> serde_json::Value {
+fn diagnostic_to_language_json(source: &str, diagnostic: &Diagnostic) -> serde_json::Value {
+    let range = diagnostic.source.as_ref().map_or_else(
+        || {
+            diagnostic.span.map(|span| {
+                let (start_line, start_col) = offset_to_line_col(source, span.start);
+                let (end_line, end_col) = offset_to_line_col(source, span.end.max(span.start + 1));
+                serde_json::json!({
+                    "start": {
+                        "line": start_line,
+                        "column": start_col,
+                    },
+                    "end": {
+                        "line": end_line,
+                        "column": end_col,
+                    },
+                })
+            })
+        },
+        |origin| {
+            Some(serde_json::json!({
+                "start": {
+                    "line": origin.line,
+                    "column": origin.column,
+                },
+                "end": {
+                    "line": origin.line,
+                    "column": origin.column + origin.span.len().max(1),
+                },
+            }))
+        },
+    );
+
     serde_json::json!({
-        "code": diagnostic.code,
+        "code": diagnostic_code(&diagnostic.message),
         "severity": severity_name(diagnostic.severity),
-        "category": diagnostic.category.as_str(),
+        "category": diagnostic_category(&diagnostic.message, diagnostic.severity).as_str(),
         "message": diagnostic.message,
-        "file": diagnostic.file,
-        "source": diagnostic.source,
-        "includeStack": diagnostic.include_stack,
+        "file": diagnostic.source.as_ref().and_then(|s| s.file.clone()),
+        "source": diagnostic.source.as_ref().and_then(|s| s.source_name.clone()),
+        "includeStack": diagnostic
+            .source
+            .as_ref()
+            .map(|s| s.include_stack.clone())
+            .unwrap_or_default(),
         "span": diagnostic.span.map(|span| serde_json::json!({
             "start": span.start,
             "end": span.end,
         })),
-        "range": diagnostic.range.map(|range| serde_json::json!({
-            "start": {
-                "line": range.start.line,
-                "column": range.start.column,
-            },
-            "end": {
-                "line": range.end.line,
-                "column": range.end.column,
-            },
-        })),
+        "range": range,
     })
 }
 
@@ -363,184 +453,4 @@ fn semantic_tokens_json(source: &str) -> Vec<serde_json::Value> {
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::Value;
-
-    fn ok_pages(json: &str) -> Vec<String> {
-        let parsed: Value = serde_json::from_str(json).expect("json");
-        parsed["ok"]
-            .as_array()
-            .expect("ok pages")
-            .iter()
-            .map(|v| v.as_str().expect("svg").to_string())
-            .collect()
-    }
-
-    #[test]
-    fn render_json_with_frontend_routes_picouml_sequence() {
-        let pages = ok_pages(&render_svgs_json_with_frontend(
-            "@startpicouml\nAlice => Bob : request\n@endpicouml\n",
-            "picouml",
-        ));
-        assert_eq!(pages.len(), 1);
-        assert!(pages[0].contains("<svg"));
-        assert!(pages[0].contains("request"));
-    }
-
-    #[test]
-    fn compile_json_reports_pages_family_diagnostics_and_tokens() {
-        let parsed: Value =
-            serde_json::from_str(&compile_json("@startuml\nclass User\n@enduml\n")).expect("json");
-
-        assert_eq!(parsed["schema"], "puml.compile");
-        assert_eq!(parsed["schemaVersion"], 1);
-        assert_eq!(parsed["ok"], true);
-        assert_eq!(parsed["family"], "class");
-        assert_eq!(parsed["pageCount"], 1);
-        assert!(parsed["pages"][0]["svg"]
-            .as_str()
-            .expect("svg")
-            .contains("User"));
-        assert_eq!(parsed["pages"][0]["mediaType"], "image/svg+xml");
-        assert_eq!(parsed["pages"][0]["artifact"]["format"], "svg");
-        assert!(
-            parsed["pages"][0]["artifact"]["dimensions"]["width"]
-                .as_f64()
-                .expect("artifact width")
-                > 0.0
-        );
-        assert_eq!(parsed["model"]["kind"], "Class");
-        assert_eq!(parsed["scene"]["kind"], "RenderScene");
-        assert_eq!(parsed["scene"]["typed"], true);
-        assert!(parsed["diagnostics"]
-            .as_array()
-            .expect("diagnostics")
-            .is_empty());
-        assert!(parsed["semanticTokens"]
-            .as_array()
-            .expect("semantic tokens")
-            .iter()
-            .any(|token| token["kind"] == "keyword"));
-        assert_eq!(parsed["languageService"]["schema"], "puml.languageService");
-        assert!(parsed["languageService"]["completion"]["items"]
-            .as_array()
-            .expect("completion items")
-            .iter()
-            .any(|item| item["label"] == "component"));
-    }
-
-    #[test]
-    fn language_service_json_reports_shared_editor_surface() {
-        let parsed: Value = serde_json::from_str(&language_service_json()).expect("json");
-
-        assert_eq!(parsed["schema"], "puml.languageService");
-        assert!(parsed["families"]
-            .as_array()
-            .expect("families")
-            .iter()
-            .any(|family| family["name"] == "sequence"));
-        assert!(parsed["completion"]["items"]
-            .as_array()
-            .expect("completion items")
-            .iter()
-            .any(|item| item["label"] == "ArrowColor"
-                && item["documentation"]
-                    .as_str()
-                    .expect("documentation")
-                    .contains("Value type: color")));
-    }
-
-    #[test]
-    fn compile_json_with_frontend_preserves_mermaid_warning_contract() {
-        let parsed: Value = serde_json::from_str(&compile_json_with_frontend(
-            "flowchart LR\nclassDef hot fill:#fef3c7,stroke:#92400e\nA[API]:::hot --> B\n",
-            "mermaid",
-        ))
-        .expect("json");
-
-        assert_eq!(parsed["schema"], "puml.compile");
-        assert_eq!(parsed["ok"], true);
-        assert_eq!(parsed["family"], "component");
-        assert_eq!(parsed["diagnostics"][0]["code"], "W_MERMAID_STYLE_PARTIAL");
-    }
-
-    #[test]
-    fn render_json_with_frontend_routes_mermaid_class() {
-        let pages = ok_pages(&render_svgs_json_with_frontend(
-            "classDiagram\nclass User\nUser : +id\n",
-            "mermaid",
-        ));
-        assert_eq!(pages.len(), 1);
-        assert!(pages[0].contains("<svg"));
-        assert!(pages[0].contains("User"));
-    }
-
-    #[test]
-    fn render_json_with_frontend_supports_c4_alias() {
-        let pages = ok_pages(&render_svgs_json_with_frontend(
-            "@startuml\nPerson(u, \"User\")\nSystem(s, \"System\")\nRel(u, s, \"uses\")\n@enduml\n",
-            "c4",
-        ));
-        assert_eq!(pages.len(), 1);
-        assert!(pages[0].contains("<svg"));
-        assert!(pages[0].contains("User") && pages[0].contains("System"));
-    }
-
-    #[test]
-    fn render_json_with_frontend_rejects_unknown_hint() {
-        let parsed: Value = serde_json::from_str(&render_svgs_json_with_frontend(
-            "@startuml\nA -> B\n@enduml\n",
-            "bogus",
-        ))
-        .expect("json");
-        assert_eq!(parsed["error"]["code"], "E_FRONTEND_UNKNOWN");
-    }
-
-    #[test]
-    fn internal_render_frontend_returns_all_pages_without_js_values() {
-        let source = "@startuml\nAlice -> Bob: one\nnewpage two\nBob -> Alice: two\n@enduml\n";
-
-        let pages =
-            render_svgs_for_frontend(source, FrontendSelection::Auto).expect("multi-page render");
-        assert_eq!(pages.len(), 2);
-        assert!(pages[0].contains("one"));
-        assert!(pages[1].contains("two"));
-    }
-
-    #[test]
-    fn detect_family_covers_frontend_hints_and_errors() {
-        assert_eq!(
-            detect_family_for_frontend("@startuml\nstate Idle\n@enduml\n", FrontendSelection::Auto)
-                .expect("detect state family"),
-            puml::DiagramFamily::State
-        );
-        assert_eq!(
-            detect_family_for_frontend("classDiagram\nclass User\n", FrontendSelection::Mermaid)
-                .expect("detect mermaid class"),
-            puml::DiagramFamily::Class
-        );
-
-        let err = frontend_selection_from_hint("unknown").expect_err("unknown frontend hint");
-        assert!(err
-            .message
-            .contains("unknown frontend/dialect hint `unknown`"));
-    }
-
-    #[test]
-    fn render_json_auto_routes_specialized_families_and_reports_parse_errors() {
-        let specialized = ok_pages(&render_svgs_json("@startregex\n[A-Z]+\\d?\n@endregex\n"));
-        assert_eq!(specialized.len(), 1);
-        assert!(specialized[0].contains("<svg"));
-        assert!(specialized[0].contains("[A-Z]"));
-
-        let parsed: Value =
-            serde_json::from_str(&render_svgs_json("@startuml\nAlice ->\n@enduml\n"))
-                .expect("json");
-        assert_eq!(parsed["error"]["code"], "E_ARROW_INVALID");
-        assert!(parsed["error"]["message"].as_str().expect("message").len() > 8);
-    }
 }
