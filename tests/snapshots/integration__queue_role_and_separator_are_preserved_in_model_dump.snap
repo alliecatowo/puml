@@ -1,6 +1,5 @@
 ---
 source: tests/integration.rs
-assertion_line: 3893
 expression: json
 ---
 {
@@ -65,10 +64,10 @@ expression: json
   "legend": null,
   "skinparams": [],
   "style": {
-    "arrow_color": "#111",
-    "lifeline_border_color": "#555",
-    "participant_background_color": "#f6f6f6",
-    "participant_border_color": "#111",
+    "arrow_color": "#181818",
+    "lifeline_border_color": "#181818",
+    "participant_background_color": "#e2e2f0",
+    "participant_border_color": "#181818",
     "note_background_color": "#fff8c4",
     "note_border_color": "#111",
     "group_background_color": "#fafafa",

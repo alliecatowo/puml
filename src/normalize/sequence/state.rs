@@ -38,7 +38,7 @@ impl Default for SequenceNormalizeState {
             common: CommonDirectives::default(),
             skinparams: Vec::new(),
             footbox_visible: true,
-            style: SequenceStyle::default(),
+            style: SequenceStyle::sequence_default(),
             monochrome_mode: None,
             warnings: Vec::new(),
             teoz: false,

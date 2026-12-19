@@ -197,11 +197,20 @@ pub(super) fn render_participant_box(
     }
 
     let participant_font_color = scene.style.participant_font_color_resolved();
+    // `creole_text` leaves black to the SVG default; PlantUML states it, and
+    // parity tooling compares the colours that are written out.
+    let black_fill = if participant_font_color == "#000000" {
+        " fill=\"#000000\""
+    } else {
+        ""
+    };
+    let attrs =
+        format!("text-anchor=\"middle\" font-family=\"monospace\" font-size=\"13\"{black_fill}");
     for (idx, line) in display_lines.iter().enumerate() {
         out.push_str(&creole_text(
             cx,
             y + 21 + (idx as i32 * 16),
-            "text-anchor=\"middle\" font-family=\"monospace\" font-size=\"13\"",
+            &attrs,
             line,
             participant_font_color,
         ));

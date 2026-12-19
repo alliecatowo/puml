@@ -1593,7 +1593,7 @@ fn render_svg_hides_footbox_and_ends_lifelines_above_footer_area() {
         "lifelines should end above reserved footer/caption area"
     );
     assert_eq!(
-        svg.match_indices("fill=\"#f6f6f6\"").count(),
+        svg.match_indices("fill=\"#e2e2f0\"").count(),
         2,
         "only top participant boxes should be rendered"
     );
@@ -1622,7 +1622,7 @@ fn render_svg_shows_footbox_and_lifelines_reach_it() {
         assert_eq!(lifeline.y2, footbox.y);
     }
     assert_eq!(
-        svg.match_indices("fill=\"#f6f6f6\"").count(),
+        svg.match_indices("fill=\"#e2e2f0\"").count(),
         4,
         "top and bottom participant boxes should be rendered"
     );
@@ -2331,7 +2331,7 @@ fn overflow_dense_participant_headers_keep_text_inside_header_boxes() {
 
     let participant_rects = rects
         .iter()
-        .filter(|r| r.fill == "#f6f6f6")
+        .filter(|r| r.fill == "#e2e2f0")
         .collect::<Vec<_>>();
     assert!(
         participant_rects.len() >= 6,

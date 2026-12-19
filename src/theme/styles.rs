@@ -393,7 +393,23 @@ pub fn salt_style_from_sequence_theme(style: &SequenceStyle) -> SaltStyle {
     }
 }
 
+/// PlantUML's default participant fill for sequence diagrams.
+const PLANTUML_PARTICIPANT_FILL: &str = "#e2e2f0";
+
 impl SequenceStyle {
+    /// Palette a sequence diagram starts from before any theme, skinparam or
+    /// style block applies. Matches Java PlantUML's default; [`Default`] stays
+    /// the shared base for themes and for other diagram families.
+    pub fn sequence_default() -> Self {
+        Self {
+            arrow_color: "#181818".to_string(),
+            lifeline_border_color: "#181818".to_string(),
+            participant_background_color: PLANTUML_PARTICIPANT_FILL.to_string(),
+            participant_border_color: "#181818".to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Return the font color for participant header text.
     /// Uses explicit `participant_font_color` if set; otherwise auto-detects from background luminance.
     pub fn participant_font_color_resolved(&self) -> &str {
@@ -402,6 +418,8 @@ impl SequenceStyle {
         }
         if hex_color_is_dark(&self.participant_background_color) {
             "#ffffff"
+        } else if self.participant_background_color == PLANTUML_PARTICIPANT_FILL {
+            "#000000"
         } else {
             "#111111"
         }
