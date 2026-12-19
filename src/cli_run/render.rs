@@ -26,11 +26,11 @@ use std::path::{Path, PathBuf};
 
 /// Apply the CLI `--style` mode to the normalized model's sequence/class/component style.
 ///
-/// When `style == StyleMode::Plantuml`:
-/// - `Sequence` diagrams call `SequenceStyle::apply_plantuml_style_mode()`,
-///   mapping unset `StyleSource::Default` colors to PlantUML 1.2026.3's default
-///   sequence palette while preserving explicit `!theme`, `skinparam`,
-///   `<style>`, and monochrome overrides.
+/// `Sequence` diagrams already carry PlantUML's default palette from
+/// normalization; `--style puml` restores PUML's own colours on the fields that
+/// no `!theme`, `skinparam`, `<style>` or monochrome setting claimed.
+///
+/// For other families, when `style` is `Some(StyleMode::Plantuml)`:
 /// - Every chrome-bearing `FamilyStyle` variant (`Class`, `Component` — which
 ///   is also used by deployment diagrams) has `style_mode` set to
 ///   `ThemeStyleMode::Plantuml`. When `doc.family_style` is `None`, dispatch on
@@ -38,9 +38,17 @@ use std::path::{Path, PathBuf};
 ///   component/deployment get `FamilyStyle::Component`; other families stay `None`.
 ///
 /// Layout coordinates are never mutated — only paint differs between modes.
-fn apply_style_mode(model: &mut NormalizedDocument, style: StyleMode) {
-    if style == StyleMode::Puml {
-        return; // default — nothing to override
+fn apply_style_mode(model: &mut NormalizedDocument, style: Option<StyleMode>) {
+    // Sequence documents arrive from normalization with PlantUML's palette, so
+    // only an explicit `--style puml` changes them.
+    if let NormalizedDocument::Sequence(ref mut seq) = model {
+        if style == Some(StyleMode::Puml) {
+            seq.style.apply_puml_style_mode();
+        }
+        return;
+    }
+    if style != Some(StyleMode::Plantuml) {
+        return; // family default is `puml` — nothing to override
     }
     let theme_mode = ThemeStyleMode::Plantuml;
     fn apply_to_doc(doc: &mut puml::model::FamilyDocument, theme_mode: ThemeStyleMode) {
@@ -78,9 +86,6 @@ fn apply_style_mode(model: &mut NormalizedDocument, style: StyleMode) {
         }
     }
     match model {
-        NormalizedDocument::Sequence(ref mut seq) => {
-            seq.style.apply_plantuml_style_mode();
-        }
         NormalizedDocument::Family(doc) => apply_to_doc(doc, theme_mode),
         NormalizedDocument::FamilyPages(pages) => {
             for doc in pages.iter_mut() {
@@ -378,7 +383,7 @@ mod tests {
             DiagramKind::UseCase,
         ] {
             let mut model = family_doc_with_none_style(kind);
-            apply_style_mode(&mut model, StyleMode::Plantuml);
+            apply_style_mode(&mut model, Some(StyleMode::Plantuml));
             let NormalizedDocument::Family(doc) = model else {
                 panic!("expected Family document");
             };
@@ -394,7 +399,7 @@ mod tests {
 
         for kind in [DiagramKind::Component, DiagramKind::Deployment] {
             let mut model = family_doc_with_none_style(kind);
-            apply_style_mode(&mut model, StyleMode::Plantuml);
+            apply_style_mode(&mut model, Some(StyleMode::Plantuml));
             let NormalizedDocument::Family(doc) = model else {
                 panic!("expected Family document");
             };
@@ -416,7 +421,7 @@ mod tests {
             DiagramKind::Timing,
         ] {
             let mut model = family_doc_with_none_style(kind);
-            apply_style_mode(&mut model, StyleMode::Plantuml);
+            apply_style_mode(&mut model, Some(StyleMode::Plantuml));
             let NormalizedDocument::Family(doc) = model else {
                 panic!("expected Family document");
             };
@@ -431,7 +436,7 @@ mod tests {
     #[test]
     fn apply_style_mode_puml_is_noop_and_sequence_wires_plantuml_mode() {
         let mut model = family_doc_with_none_style(DiagramKind::Class);
-        apply_style_mode(&mut model, StyleMode::Puml);
+        apply_style_mode(&mut model, Some(StyleMode::Puml));
         let NormalizedDocument::Family(doc) = model else {
             panic!("expected Family document");
         };
@@ -439,7 +444,7 @@ mod tests {
 
         let parsed = puml::parse("@startuml\nAlice -> Bob: hi\n@enduml\n").expect("parse");
         let mut seq_model = puml::normalize_family(parsed).expect("normalize");
-        apply_style_mode(&mut seq_model, StyleMode::Plantuml);
+        apply_style_mode(&mut seq_model, Some(StyleMode::Plantuml));
         let NormalizedDocument::Sequence(seq) = seq_model else {
             panic!("expected Sequence document");
         };

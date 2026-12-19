@@ -183,7 +183,7 @@ activityDiagram {
 // 6. No-style fallback — default colours without a <style> block
 // ---------------------------------------------------------------------------
 /// When no `<style>` block is present, sequence participants use the default
-/// background colour (#f6f6f6).
+/// background colour (#e2e2f0, PlantUML's sequence default).
 #[test]
 fn sequence_no_style_uses_default() {
     let src = r#"
@@ -195,8 +195,8 @@ Alice -> Bob : hi
 "#;
     let svg = render_svg(src);
     assert!(
-        svg.contains("#f6f6f6"),
-        "No-style diagram must use default #f6f6f6; got:\n{}",
+        svg.contains("#e2e2f0"),
+        "No-style diagram must use default #e2e2f0; got:\n{}",
         &svg[..svg.len().min(2000)]
     );
 }

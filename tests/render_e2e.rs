@@ -1420,7 +1420,7 @@ fn render_svg_skinparam_color_values_are_canonicalized_and_hardened() {
         "supported color should be lowercased and applied"
     );
     assert!(
-        svg.contains("stroke=\"#111\""),
+        svg.contains("stroke=\"#181818\""),
         "invalid note border color should keep deterministic default"
     );
     assert!(
@@ -1545,11 +1545,11 @@ fn render_svg_preserves_virtual_endpoint_fidelity() {
         "circle virtual endpoint should render"
     );
     assert!(
-        svg.contains("fill=\"#111\""),
+        svg.contains("fill=\"#181818\""),
         "filled virtual endpoint should render"
     );
     assert!(
-        svg.contains("x1=\"") && svg.contains("stroke=\"#111\" stroke-width=\"1.5\""),
+        svg.contains("x1=\"") && svg.contains("stroke=\"#181818\" stroke-width=\"1.5\""),
         "line-based virtual endpoint markers should render"
     );
     assert_snapshot!("render_svg_preserves_virtual_endpoint_fidelity", svg);
@@ -1593,7 +1593,7 @@ fn render_svg_hides_footbox_and_ends_lifelines_above_footer_area() {
         "lifelines should end above reserved footer/caption area"
     );
     assert_eq!(
-        svg.match_indices("fill=\"#f6f6f6\"").count(),
+        svg.match_indices("fill=\"#e2e2f0\"").count(),
         2,
         "only top participant boxes should be rendered"
     );
@@ -1622,7 +1622,7 @@ fn render_svg_shows_footbox_and_lifelines_reach_it() {
         assert_eq!(lifeline.y2, footbox.y);
     }
     assert_eq!(
-        svg.match_indices("fill=\"#f6f6f6\"").count(),
+        svg.match_indices("fill=\"#e2e2f0\"").count(),
         4,
         "top and bottom participant boxes should be rendered"
     );
@@ -1646,7 +1646,11 @@ fn render_svg_renders_separator_delay_divider_and_spacer_distinctly() {
 #[test]
 fn render_svg_renders_distinct_participant_kinds() {
     let src = fixture("e2e/participant_kinds.puml");
-    let svg = puml::render_source_to_svg(&src).expect("render should succeed");
+    // The per-role colours belong to the `--style puml` palette.
+    let ast = puml::parse(&src).expect("parse should succeed");
+    let mut doc = puml::normalize(ast).expect("normalize should succeed");
+    doc.style.apply_puml_style_mode();
+    let svg = render::render_svg(&layout::layout(&doc, LayoutOptions::default()));
 
     let assert_count = |pattern: &str, expected: usize, label: &str| {
         assert_eq!(
@@ -2044,11 +2048,11 @@ fn overflow_svg_text_positions_stay_within_associated_rects() {
 
     let note_rects = rects
         .iter()
-        .filter(|r| r.fill == "#fff8c4")
+        .filter(|r| r.fill == "#feffdd")
         .collect::<Vec<_>>();
     let group_rects = rects
         .iter()
-        .filter(|r| r.fill == "#eef6ff" || r.fill == "#fafafa")
+        .filter(|r| matches!(r.fill.as_str(), "none" | "#ffffff" | "#fafafa"))
         .collect::<Vec<_>>();
     assert!(!note_rects.is_empty(), "expected at least one note rect");
     assert!(
@@ -2180,11 +2184,11 @@ fn overflow_unbroken_tokens_stay_within_note_and_ref_rects() {
 
     let note_rects = rects
         .iter()
-        .filter(|r| r.fill == "#fff8c4")
+        .filter(|r| r.fill == "#feffdd")
         .collect::<Vec<_>>();
     let ref_rects = rects
         .iter()
-        .filter(|r| r.fill == "#eef6ff")
+        .filter(|r| r.fill == "#ffffff")
         .collect::<Vec<_>>();
 
     assert!(!note_rects.is_empty(), "expected note rects");
@@ -2266,11 +2270,11 @@ fn overflow_multiline_group_ref_note_combo_stays_within_rects() {
 
     let note_rects = rects
         .iter()
-        .filter(|r| r.fill == "#fff8c4")
+        .filter(|r| r.fill == "#feffdd")
         .collect::<Vec<_>>();
     let group_rects = rects
         .iter()
-        .filter(|r| r.fill == "#eef6ff" || r.fill == "#fafafa")
+        .filter(|r| matches!(r.fill.as_str(), "none" | "#ffffff" | "#fafafa"))
         .collect::<Vec<_>>();
     let viewbox_width = parse_svg_viewbox_width(&svg).expect("svg should include viewBox width");
 
@@ -2331,7 +2335,7 @@ fn overflow_dense_participant_headers_keep_text_inside_header_boxes() {
 
     let participant_rects = rects
         .iter()
-        .filter(|r| r.fill == "#f6f6f6")
+        .filter(|r| r.fill == "#e2e2f0")
         .collect::<Vec<_>>();
     assert!(
         participant_rects.len() >= 6,

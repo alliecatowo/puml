@@ -94,8 +94,16 @@ impl SequenceNormalizeState {
                 crate::theme::StyleSource::SkinParam,
             ),
             StatementKind::Theme(name) => {
+                // `plain` and `_none_` mean "no theme": the default palette
+                // still applies to them.
+                let unthemed = matches!(
+                    name.trim().to_ascii_lowercase().as_str(),
+                    "plain" | "_none_"
+                );
                 self.handle_theme(stmt.span, name)?;
-                self.style.mark_theme_preset();
+                if !unthemed {
+                    self.style.mark_theme_preset();
+                }
             }
             StatementKind::Pragma(value) => self.handle_pragma(stmt.span, value),
             StatementKind::Footbox(v) => {
@@ -217,6 +225,9 @@ impl SequenceNormalizeState {
             apply_style_builder_to_sequence(&mut self.style, &builder);
             self.style.style_builder = Some(builder);
         }
+        // Sequence diagrams default to PlantUML's palette (#88). Runs last so
+        // that themes, skinparams, style blocks and monochrome keep priority.
+        self.style.apply_plantuml_style_mode();
 
         Ok(SequenceDocument {
             participants: self.participants,

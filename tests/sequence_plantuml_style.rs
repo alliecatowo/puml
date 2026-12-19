@@ -1,10 +1,10 @@
-//! Integration tests for `--style plantuml` sequence diagram compatibility mode.
+//! Integration tests for the sequence palette and `--style`.
 //!
 //! Verifies that:
-//! 1. Default PUML styling (omitting `--style` and passing `--style puml`) stays
-//!    100% byte-identical across representative sequence diagrams and committed baselines.
+//! 1. Omitting `--style` gives PlantUML's palette, identical to `--style plantuml`
+//!    and to the committed baselines; `--style puml` gives PUML's own.
 //! 2. Explicit `!theme` (including light `!theme spacelab`, dark `!theme blueprint`,
-//!    `!theme plain`), explicit `skinparam` (`16_all_colors.puml`), `monochrome`, and
+//!    `!theme plain` excepted, which means no theme), explicit `skinparam` (`16_all_colors.puml`), `monochrome`, and
 //!    `<style>` overrides take precedence via `SequenceStyleSources` — making
 //!    `02_spacelab.puml` and `16_all_colors.puml` 100% byte-identical between
 //!    `--style puml` and `--style plantuml`.
@@ -174,7 +174,7 @@ fn hex_set(colors: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-fn default_cli_and_style_puml_are_byte_identical_across_representative_fixtures() {
+fn default_cli_matches_style_plantuml_across_representative_fixtures() {
     let fixtures = [
         ("tests/fixtures/basic/hello.puml", None),
         (
@@ -211,12 +211,12 @@ fn default_cli_and_style_puml_are_byte_identical_across_representative_fixtures(
         let puml_path = repo_path(rel_puml);
         let src = fs::read_to_string(&puml_path).expect("read fixture");
         let cli_default = run_cli_file(&puml_path, &[]);
-        let cli_puml = run_cli_file(&puml_path, &["--style", "puml"]);
+        let cli_plantuml = run_cli_file(&puml_path, &["--style", "plantuml"]);
         let lib_default = render_source_to_svg(&src).expect("lib render");
 
         assert_eq!(
-            cli_default, cli_puml,
-            "default CLI and --style puml must match for {rel_puml}"
+            cli_default, cli_plantuml,
+            "default CLI and --style plantuml must match for {rel_puml}"
         );
         assert_eq!(
             cli_default, lib_default,
@@ -230,6 +230,16 @@ fn default_cli_and_style_puml_are_byte_identical_across_representative_fixtures(
             );
         }
     }
+}
+
+#[test]
+fn style_puml_keeps_the_puml_palette_for_unthemed_sequences() {
+    let hello = repo_path("tests/fixtures/basic/hello.puml");
+    let svg = run_cli_file(&hello, &["--style", "puml"]);
+    assert_eq!(
+        extract_hex_colors(&svg),
+        hex_set(&["#111", "#111111", "#555", "#f6f6f6"])
+    );
 }
 
 #[test]
@@ -258,10 +268,9 @@ fn theme_spacelab_and_explicit_skinparams_are_byte_identical_across_style_modes(
     assert!(!spacelab.contains("#181818"));
     assert!(!spacelab.contains("#e2e2f0"));
 
-    // Confirm !theme blueprint, !theme plain, and skinparam monochrome also stay byte-identical.
+    // Confirm !theme blueprint and skinparam monochrome also stay byte-identical.
     let preserved_sources = [
         "@startuml\n!theme blueprint\nAlice -> Bob: Hello\nBob --> Alice: World\n@enduml\n",
-        "@startuml\n!theme plain\nAlice -> Bob: Hello\nBob --> Alice: Hi there\n@enduml\n",
         "@startuml\nskinparam monochrome true\nAlice -> Bob: Mono\nnote right of Bob: note\n@enduml\n",
         "@startuml\nskinparam monochrome reverse\nAlice -> Bob: Reverse\n@enduml\n",
     ];
