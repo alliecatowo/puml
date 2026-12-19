@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block content %}
-<main>
+<main id="main-content" tabindex="-1">
 <section class="hero">
   <div class="container inner">
     <div class="hero-copy">
@@ -12,7 +12,7 @@
         byte-stable SVG &mdash; no Java, no Graphviz, no surprises.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="{{ get_url(path='/editor/', trailing_slash=true) }}">Open the editor &rarr;</a>
+        <a class="btn btn-primary" href="{{ get_url(path='/editor/', trailing_slash=true) }}">Open in Studio &rarr;</a>
         <a class="btn" href="{{ get_url(path='/gallery/', trailing_slash=true) }}">Browse the gallery</a>
         <a class="btn btn-ghost" href="{{ get_url(path='/guide/getting-started/', trailing_slash=true) }}">Read the guide</a>
       </div>
@@ -25,13 +25,14 @@
       </div>
     </div>
 
-    <div class="hero-preview" aria-hidden="true">
-      <header>
-        <div class="dots"><span></span><span></span><span></span></div>
+    <div class="hero-preview" role="region" aria-label="Sample sequence diagram preview">
+      <header style="flex-wrap: wrap;">
+        <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
         <span class="mono">sequence/01_basic.puml</span>
+        <a href="{{ get_url(path='/editor/', trailing_slash=true) }}?open=sequence%2F01_basic" aria-label="Open sequence/01_basic.puml in Studio" style="margin-left: auto; font-weight: 600;">Try in Studio &rarr;</a>
       </header>
       <div class="split">
-<pre><code class="language-puml">@startuml
+<pre tabindex="0" aria-label="Sample sequence diagram source"><code class="language-puml">@startuml
 Alice -> Bob: Hello
 Bob --> Alice: Hi there
 @enduml</code></pre>
@@ -47,34 +48,34 @@ Bob --> Alice: Hi there
     <p class="sub">Keep diagrams in <code>.puml</code> files alongside your code. Review changes as text and render them as SVG.</p>
     <div class="feature-grid">
       <div class="feature">
-        <div class="icon">&#9889;</div>
+        <div class="icon" aria-hidden="true">&#9889;</div>
         <h3>Deterministic SVG</h3>
         <p>The same <code>.puml</code> source produces the same SVG across runs and platforms, so you can compare snapshots in version control.</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9881;</div>
+        <div class="icon" aria-hidden="true">&#9881;</div>
         <h3>One engine, three dialects</h3>
         <p>PicoUML, PlantUML, and Mermaid frontends share one Rust parser, normalizer, layout, and renderer.</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9745;</div>
+        <div class="icon" aria-hidden="true">&#9745;</div>
         <h3>Docs-as-tests</h3>
         <p>Every example in this gallery is also a fixture in the test suite. The corpus grows automatically with the engine.</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9881;</div>
+        <div class="icon" aria-hidden="true">&#9881;</div>
         <h3>Scriptable CLI</h3>
         <p>Stream stdin, dump AST/model/scene as JSON, lint markdown, batch-render &mdash; first-class CI primitives.</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9881;</div>
+        <div class="icon" aria-hidden="true">&#9881;</div>
         <h3>Compiler diagnostics</h3>
         <p>Line/column spans, caret snippets, stable error codes, JSON diagnostics. Real validation, not "looks fine".</p>
       </div>
       <div class="feature">
-        <div class="icon">&#9881;</div>
+        <div class="icon" aria-hidden="true">&#9881;</div>
         <h3>No JVM, no Graphviz</h3>
-        <p>A single static Rust binary. Runs on CI in milliseconds. The editor on this site runs entirely in your browser.</p>
+        <p>A single static Rust binary for CI and local workflows, plus a WebAssembly build that powers live rendering, zoomable SVG preview, and diagnostics right in your browser.</p>
       </div>
     </div>
   </div>
@@ -83,19 +84,19 @@ Bob --> Alice: Hi there
 <section class="section">
   <div class="container">
     <h2>Frontend dialects</h2>
-    <p class="sub">All three frontends route into the shared semantic model and the same deterministic render path.</p>
+    <p class="sub">All three frontends route into the shared semantic model and the same deterministic render path, on both the CLI and in Studio.</p>
     <div class="matrix">
       <div class="lang">
         <h3>PicoUML <span class="tag good">First-class</span></h3>
-        <p>The canonical language surface. Block markers <code>@startpicouml</code> / <code>@endpicouml</code> are normalized to PlantUML internally.</p>
+        <p>The canonical language surface. Block markers <code>@startpicouml</code> / <code>@endpicouml</code> normalize through the shared pipeline.</p>
       </div>
       <div class="lang">
         <h3>PlantUML <span class="tag">Compat target</span></h3>
-        <p>Full 1:1 parity is the roadmap goal. Many core families are implemented; advanced rows are tracked as <em>partial</em> in the parity audit.</p>
+        <p>Broad coverage across core UML and non-UML families, multi-page <code>newpage</code> documents, themes, and bundled stdlib includes.</p>
       </div>
       <div class="lang">
         <h3>Mermaid <span class="tag warn">Selected families</span></h3>
-        <p>First-class for <code>sequenceDiagram</code>, <code>flowchart</code>, <code>classDiagram</code>, <code>stateDiagram</code>, and <code>erDiagram</code>.</p>
+        <p>Auto-detected and supported for <code>sequenceDiagram</code>, <code>flowchart</code>, <code>classDiagram</code>, <code>stateDiagram</code>, and <code>erDiagram</code>.</p>
       </div>
     </div>
   </div>
@@ -104,7 +105,7 @@ Bob --> Alice: Hi there
 <section class="section">
   <div class="container">
     <h2>Featured diagrams</h2>
-    <p class="sub">A sampler from the live gallery. <a href="{{ get_url(path='/gallery/', trailing_slash=true) }}">See all examples &rarr;</a></p>
+    <p class="sub">A sampler from the live corpus &mdash; <a href="{{ get_url(path='/gallery/', trailing_slash=true) }}">browse all examples &rarr;</a> or <a href="{{ get_url(path='/editor/', trailing_slash=true) }}">open Studio</a> to edit live.</p>
     <div class="gallery-grid" data-featured-gallery>
       <div class="empty">Loading featured diagrams&hellip;</div>
     </div>
@@ -118,7 +119,7 @@ Bob --> Alice: Hi there
     <div class="feature-grid">
       <div class="feature">
         <h3>In the browser</h3>
-        <p>Open the <a href="{{ get_url(path='/editor/', trailing_slash=true) }}">studio editor</a> and start typing. Code highlighting, the full example corpus, and instant preview &mdash; no install needed.</p>
+        <p>Open the <a href="{{ get_url(path='/editor/', trailing_slash=true) }}">Studio editor</a> for live WebAssembly rendering, syntax highlighting, multi-page SVG export, pan/zoom preview, and the full example corpus &mdash; no install needed.</p>
       </div>
       <div class="feature">
         <h3>On the CLI</h3>

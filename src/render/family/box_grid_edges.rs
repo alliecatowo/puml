@@ -26,6 +26,9 @@ pub(super) fn render_box_grid_relations_and_labels(
     };
 
     let mut pending_labels: Vec<BoxGridPendingLabel> = Vec::new();
+    let has_nested_groups = super::group_frames::collect_render_group_frames(&doc.groups)
+        .iter()
+        .any(|f| f.depth > 0);
 
     // ── Parallel-edge port fan (#1374) ────────────────────────────────────────
     // When multiple relations share the same (to_name, port_x, port_y) arrival
@@ -572,24 +575,13 @@ pub(super) fn render_box_grid_relations_and_labels(
             let (lmx, lmy) = if let Some(p) = spline_label_point {
                 p
             } else {
-                let longest_seg = orth_pts.windows(2).max_by_key(|seg| {
-                    let dx = (seg[1].0 - seg[0].0).abs();
-                    let dy = (seg[1].1 - seg[0].1).abs();
-                    dx.max(dy)
-                });
-                match longest_seg {
-                    Some(seg) => {
-                        let is_horiz = (seg[1].1 - seg[0].1).abs() <= (seg[1].0 - seg[0].0).abs();
-                        let mx = (seg[0].0 + seg[1].0) / 2;
-                        let my = (seg[0].1 + seg[1].1) / 2;
-                        if is_horiz {
-                            (mx, my - 12)
-                        } else {
-                            (mx + 12, my)
-                        }
-                    }
-                    None => ((x1 + x2) / 2, (y1 + y2) / 2 - 12),
-                }
+                super::box_grid_labels::choose_orthogonal_label_point(
+                    &orth_pts,
+                    (x1, y1),
+                    (x2, y2),
+                    rel.label.as_deref(),
+                    has_nested_groups,
+                )
             };
             label_mx = lmx;
             label_my = lmy;
@@ -954,7 +946,13 @@ pub(super) fn render_box_grid_relations_and_labels(
         }
     }
 
-    render_box_grid_relation_labels(out, positions, pkg_frame_boxes, pending_labels);
+    render_box_grid_relation_labels(
+        out,
+        positions,
+        pkg_frame_boxes,
+        pending_labels,
+        has_nested_groups,
+    );
 }
 
 /// Check if a line segment (x1,y1)→(x2,y2) intersects a rectangle (bx,by,bw,bh).

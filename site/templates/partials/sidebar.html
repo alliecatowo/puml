@@ -1,39 +1,41 @@
 {# current_path is set by the including template (page.html / section.html). #}
 {% set cp = current_path | default(value="") %}
 
-<h4>User guide</h4>
-<ul>
-  <li><a href="{{ get_url(path='/guide/', trailing_slash=true) }}"{% if cp == "/guide/_index.md" %} class="active"{% endif %}>Overview</a></li>
-  <li><a href="{{ get_url(path='/guide/getting-started/', trailing_slash=true) }}"{% if cp == "/guide/getting-started.md" %} class="active"{% endif %}>Getting started</a></li>
-  <li><a href="{{ get_url(path='/guide/cli/', trailing_slash=true) }}"{% if cp == "/guide/cli.md" %} class="active"{% endif %}>CLI reference</a></li>
-  <li><a href="{{ get_url(path='/guide/syntax/', trailing_slash=true) }}"{% if cp == "/guide/syntax.md" %} class="active"{% endif %}>Syntax primer</a></li>
-  <li><a href="{{ get_url(path='/guide/sequence/', trailing_slash=true) }}"{% if cp == "/guide/sequence.md" %} class="active"{% endif %}>Sequence diagrams</a></li>
-  <li><a href="{{ get_url(path='/guide/class/', trailing_slash=true) }}"{% if cp == "/guide/class.md" %} class="active"{% endif %}>Class diagrams</a></li>
-  <li><a href="{{ get_url(path='/guide/activity/', trailing_slash=true) }}"{% if cp == "/guide/activity.md" %} class="active"{% endif %}>Activity diagrams</a></li>
-  <li><a href="{{ get_url(path='/guide/state/', trailing_slash=true) }}"{% if cp == "/guide/state.md" %} class="active"{% endif %}>State diagrams</a></li>
-  <li><a href="{{ get_url(path='/guide/families/', trailing_slash=true) }}"{% if cp == "/guide/families.md" %} class="active"{% endif %}>All diagram families</a></li>
-  <li><a href="{{ get_url(path='/guide/themes/', trailing_slash=true) }}"{% if cp == "/guide/themes.md" %} class="active"{% endif %}>Themes and styling</a></li>
-  <li><a href="{{ get_url(path='/guide/markdown-fences/', trailing_slash=true) }}"{% if cp == "/guide/markdown-fences.md" %} class="active"{% endif %}>Markdown fences</a></li>
-</ul>
+<nav aria-label="Documentation navigation">
+  <p class="sidebar-heading" id="sidebar-user-guide" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-mute); margin: 18px 0 6px;">User guide</p>
+  <ul aria-labelledby="sidebar-user-guide">
+    <li><a href="{{ get_url(path='/guide/', trailing_slash=true) }}"{% if cp == "/guide/" or cp == "/guide/_index.md" %} class="active" aria-current="page"{% endif %}>Overview</a></li>
+    <li><a href="{{ get_url(path='/guide/getting-started/', trailing_slash=true) }}"{% if cp == "/guide/getting-started/" or cp == "/guide/getting-started.md" %} class="active" aria-current="page"{% endif %}>Getting started</a></li>
+    <li><a href="{{ get_url(path='/guide/cli/', trailing_slash=true) }}"{% if cp == "/guide/cli/" or cp == "/guide/cli.md" %} class="active" aria-current="page"{% endif %}>CLI reference</a></li>
+    <li><a href="{{ get_url(path='/guide/syntax/', trailing_slash=true) }}"{% if cp == "/guide/syntax/" or cp == "/guide/syntax.md" %} class="active" aria-current="page"{% endif %}>Syntax primer</a></li>
+    <li><a href="{{ get_url(path='/guide/sequence/', trailing_slash=true) }}"{% if cp == "/guide/sequence/" or cp == "/guide/sequence.md" %} class="active" aria-current="page"{% endif %}>Sequence diagrams</a></li>
+    <li><a href="{{ get_url(path='/guide/class/', trailing_slash=true) }}"{% if cp == "/guide/class/" or cp == "/guide/class.md" %} class="active" aria-current="page"{% endif %}>Class diagrams</a></li>
+    <li><a href="{{ get_url(path='/guide/activity/', trailing_slash=true) }}"{% if cp == "/guide/activity/" or cp == "/guide/activity.md" %} class="active" aria-current="page"{% endif %}>Activity diagrams</a></li>
+    <li><a href="{{ get_url(path='/guide/state/', trailing_slash=true) }}"{% if cp == "/guide/state/" or cp == "/guide/state.md" %} class="active" aria-current="page"{% endif %}>State diagrams</a></li>
+    <li><a href="{{ get_url(path='/guide/families/', trailing_slash=true) }}"{% if cp == "/guide/families/" or cp == "/guide/families.md" %} class="active" aria-current="page"{% endif %}>All diagram families</a></li>
+    <li><a href="{{ get_url(path='/guide/themes/', trailing_slash=true) }}"{% if cp == "/guide/themes/" or cp == "/guide/themes.md" %} class="active" aria-current="page"{% endif %}>Themes and styling</a></li>
+    <li><a href="{{ get_url(path='/guide/markdown-fences/', trailing_slash=true) }}"{% if cp == "/guide/markdown-fences/" or cp == "/guide/markdown-fences.md" %} class="active" aria-current="page"{% endif %}>Markdown fences</a></li>
+  </ul>
 
-<h4>Developer</h4>
-<ul>
-  <li><a href="{{ get_url(path='/developer/', trailing_slash=true) }}"{% if cp == "/developer/_index.md" %} class="active"{% endif %}>Overview</a></li>
-  <li><a href="{{ get_url(path='/developer/architecture/', trailing_slash=true) }}"{% if cp == "/developer/architecture.md" %} class="active"{% endif %}>Architecture</a></li>
-  <li><a href="{{ get_url(path='/developer/pipeline/', trailing_slash=true) }}"{% if cp == "/developer/pipeline.md" %} class="active"{% endif %}>Compile pipeline</a></li>
-  <li><a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}"{% if cp == "/developer/renderer.md" %} class="active"{% endif %}>In-browser renderer</a></li>
-  <li><a href="{{ get_url(path='/developer/contributing/', trailing_slash=true) }}"{% if cp == "/developer/contributing.md" %} class="active"{% endif %}>Contributing</a></li>
-</ul>
+  <p class="sidebar-heading" id="sidebar-developer" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-mute); margin: 18px 0 6px;">Developer</p>
+  <ul aria-labelledby="sidebar-developer">
+    <li><a href="{{ get_url(path='/developer/', trailing_slash=true) }}"{% if cp == "/developer/" or cp == "/developer/_index.md" %} class="active" aria-current="page"{% endif %}>Overview</a></li>
+    <li><a href="{{ get_url(path='/developer/architecture/', trailing_slash=true) }}"{% if cp == "/developer/architecture/" or cp == "/developer/architecture.md" %} class="active" aria-current="page"{% endif %}>Architecture</a></li>
+    <li><a href="{{ get_url(path='/developer/pipeline/', trailing_slash=true) }}"{% if cp == "/developer/pipeline/" or cp == "/developer/pipeline.md" %} class="active" aria-current="page"{% endif %}>Compile pipeline</a></li>
+    <li><a href="{{ get_url(path='/developer/renderer/', trailing_slash=true) }}"{% if cp == "/developer/renderer/" or cp == "/developer/renderer.md" %} class="active" aria-current="page"{% endif %}>In-browser renderer</a></li>
+    <li><a href="{{ get_url(path='/developer/contributing/', trailing_slash=true) }}"{% if cp == "/developer/contributing/" or cp == "/developer/contributing.md" %} class="active" aria-current="page"{% endif %}>Contributing</a></li>
+  </ul>
 
-<h4>Reference specs</h4>
-<ul>
-  <li><a href="{{ get_url(path='/developer/specs/', trailing_slash=true) }}"{% if cp == "/developer/specs/_index.md" %} class="active"{% endif %}>Index</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/picouml-language/', trailing_slash=true) }}"{% if cp == "/developer/specs/picouml-language.md" %} class="active"{% endif %}>PicoUML language</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/diagram-families-architecture/', trailing_slash=true) }}"{% if cp == "/developer/specs/diagram-families-architecture.md" %} class="active"{% endif %}>Family architecture</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/studio-spa/', trailing_slash=true) }}"{% if cp == "/developer/specs/studio-spa.md" %} class="active"{% endif %}>Studio SPA</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/syntax-highlighting/', trailing_slash=true) }}"{% if cp == "/developer/specs/syntax-highlighting.md" %} class="active"{% endif %}>Syntax highlighting</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/lsp/', trailing_slash=true) }}"{% if cp == "/developer/specs/lsp.md" %} class="active"{% endif %}>LSP</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/vscode-extension/', trailing_slash=true) }}"{% if cp == "/developer/specs/vscode-extension.md" %} class="active"{% endif %}>VS Code extension</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/markdown-fence-renderer/', trailing_slash=true) }}"{% if cp == "/developer/specs/markdown-fence-renderer.md" %} class="active"{% endif %}>Markdown fence renderer</a></li>
-  <li><a href="{{ get_url(path='/developer/specs/agent-plugin-mcp/', trailing_slash=true) }}"{% if cp == "/developer/specs/agent-plugin-mcp.md" %} class="active"{% endif %}>Agent / MCP</a></li>
-</ul>
+  <p class="sidebar-heading" id="sidebar-specs" style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-mute); margin: 18px 0 6px;">Reference specs</p>
+  <ul aria-labelledby="sidebar-specs">
+    <li><a href="{{ get_url(path='/developer/specs/', trailing_slash=true) }}"{% if cp == "/developer/specs/" or cp == "/developer/specs/_index.md" %} class="active" aria-current="page"{% endif %}>Index</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/picouml-language/', trailing_slash=true) }}"{% if cp == "/developer/specs/picouml-language/" or cp == "/developer/specs/picouml-language.md" %} class="active" aria-current="page"{% endif %}>PicoUML language</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/diagram-families-architecture/', trailing_slash=true) }}"{% if cp == "/developer/specs/diagram-families-architecture/" or cp == "/developer/specs/diagram-families-architecture.md" %} class="active" aria-current="page"{% endif %}>Family architecture</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/studio-spa/', trailing_slash=true) }}"{% if cp == "/developer/specs/studio-spa/" or cp == "/developer/specs/studio-spa.md" %} class="active" aria-current="page"{% endif %}>Studio SPA</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/syntax-highlighting/', trailing_slash=true) }}"{% if cp == "/developer/specs/syntax-highlighting/" or cp == "/developer/specs/syntax-highlighting.md" %} class="active" aria-current="page"{% endif %}>Syntax highlighting</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/lsp/', trailing_slash=true) }}"{% if cp == "/developer/specs/lsp/" or cp == "/developer/specs/lsp.md" %} class="active" aria-current="page"{% endif %}>LSP</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/vscode-extension/', trailing_slash=true) }}"{% if cp == "/developer/specs/vscode-extension/" or cp == "/developer/specs/vscode-extension.md" %} class="active" aria-current="page"{% endif %}>VS Code extension</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/markdown-fence-renderer/', trailing_slash=true) }}"{% if cp == "/developer/specs/markdown-fence-renderer/" or cp == "/developer/specs/markdown-fence-renderer.md" %} class="active" aria-current="page"{% endif %}>Markdown fence renderer</a></li>
+    <li><a href="{{ get_url(path='/developer/specs/agent-plugin-mcp/', trailing_slash=true) }}"{% if cp == "/developer/specs/agent-plugin-mcp/" or cp == "/developer/specs/agent-plugin-mcp.md" %} class="active" aria-current="page"{% endif %}>Agent / MCP</a></li>
+  </ul>
+</nav>

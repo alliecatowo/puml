@@ -19,48 +19,85 @@ import { PreviewViewportController } from './preview-viewport.js';
 // ---------------------------------------------------------------------------
 // !include pre-processor
 // ---------------------------------------------------------------------------
-// Base URL for resolving relative include paths (e.g. `!include path/to/file.puml`).
-const INCLUDE_BASE_URL = (() => {
-  try {
-    // Prefer an explicit override stored by the page (not currently set, but
-    // allows future configuration without changing this module).
-    return window.__PUML_INCLUDE_BASE__ ||
-      new URL('examples/', window.location.origin + (window.__PUML_BASE__ || '/')).toString();
-  } catch {
-    return 'https://alliecatowo.github.io/puml/examples/';
+const DEFAULT_INCLUDE_BASE_URL = 'https://alliecatowo.github.io/puml/examples/';
+const DEFAULT_STDLIB_BASE_URL = 'https://alliecatowo.github.io/puml/stdlib/';
+
+function ensureTrailingSlash(value) {
+  const str = String(value || '').trim();
+  if (!str) return '';
+  return str.endsWith('/') ? str : `${str}/`;
+}
+
+/**
+ * Resolve a site-relative asset directory (`examples/`, `stdlib/`) from the
+ * site base URL (`siteBaseUrl()`), supporting GitHub Pages `/puml/` subpaths
+ * as well as loopback `/puml/` and root `/` previews.
+ */
+export function resolveSiteSubpathUrl(
+  subdir,
+  {
+    explicitOverride,
+    siteBase,
+    locationHref,
+    fallback,
+  } = {},
+) {
+  if (explicitOverride) {
+    try {
+      const resolvedOverride = locationHref
+        ? new URL(explicitOverride, locationHref).href
+        : new URL(explicitOverride).href;
+      return ensureTrailingSlash(resolvedOverride);
+    } catch {
+      return ensureTrailingSlash(explicitOverride);
+    }
   }
-})();
+
+  try {
+    let rawBase = siteBase;
+    if (rawBase === undefined) {
+      const runtimeBase = typeof window !== 'undefined' ? window.__PUML_BASE__ : undefined;
+      rawBase = runtimeBase || (typeof document !== 'undefined' ? siteBaseUrl() : '');
+    }
+    const normalizedBase = ensureTrailingSlash(rawBase);
+    if (!normalizedBase) return fallback;
+    const resolvedBase = locationHref
+      ? new URL(normalizedBase, locationHref)
+      : new URL(normalizedBase);
+    return new URL(ensureTrailingSlash(subdir), resolvedBase).href;
+  } catch {
+    return fallback;
+  }
+}
+
+// Base URL for resolving relative include paths (e.g. `!include sequence/01_basic.puml`).
+export function resolveIncludeBaseUrl(options = {}) {
+  return resolveSiteSubpathUrl('examples/', {
+    explicitOverride: options.explicitOverride !== undefined
+      ? options.explicitOverride
+      : (typeof window !== 'undefined' ? window.__PUML_INCLUDE_BASE__ : undefined),
+    siteBase: options.siteBase,
+    locationHref: options.locationHref !== undefined
+      ? options.locationHref
+      : (typeof window !== 'undefined' ? window.location?.href : undefined),
+    fallback: DEFAULT_INCLUDE_BASE_URL,
+  });
+}
 
 // Base URL for resolving angle-bracket stdlib includes (e.g. `!include <C4/C4_Context>`).
 // The stdlib/ directory is published alongside examples/ by scripts/build-site.mjs.
-//
-// We can't rely on `window.__PUML_BASE__` here because Zola does not inject it
-// into editor.js (it's only injected for templated pages). Derive the base from
-// `document.location.pathname` instead: site pages live under `/puml/...` on
-// github.io, so the resolved stdlib URL becomes
-// `https://alliecatowo.github.io/puml/stdlib/`. Local Zola dev (no /puml/
-// prefix) falls back to the origin root, which is correct for `zola serve`.
-const STDLIB_BASE_URL = (() => {
-  try {
-    if (window.__PUML_STDLIB_BASE__) {
-      return window.__PUML_STDLIB_BASE__;
-    }
-    const explicitBase = window.__PUML_BASE__;
-    let base = explicitBase || '/';
-    if (!explicitBase) {
-      // Auto-detect the deploy base by looking at the first path segment when
-      // we're on a *.github.io host (which serves projects under /<repo>/).
-      const host = window.location.hostname;
-      const segments = window.location.pathname.split('/').filter(Boolean);
-      if (host.endsWith('.github.io') && segments.length > 0) {
-        base = `/${segments[0]}/`;
-      }
-    }
-    return new URL('stdlib/', window.location.origin + base).toString();
-  } catch {
-    return 'https://alliecatowo.github.io/puml/stdlib/';
-  }
-})();
+export function resolveStdlibBaseUrl(options = {}) {
+  return resolveSiteSubpathUrl('stdlib/', {
+    explicitOverride: options.explicitOverride !== undefined
+      ? options.explicitOverride
+      : (typeof window !== 'undefined' ? window.__PUML_STDLIB_BASE__ : undefined),
+    siteBase: options.siteBase,
+    locationHref: options.locationHref !== undefined
+      ? options.locationHref
+      : (typeof window !== 'undefined' ? window.location?.href : undefined),
+    fallback: DEFAULT_STDLIB_BASE_URL,
+  });
+}
 
 // Matches !include / !includeurl / !includesub / !include_many lines.
 // Group 1: directive keyword (include, includeurl, includesub, include_many)
@@ -80,7 +117,10 @@ const INCLUDE_LINE_RE = /^(\s*)!(include(?:url|sub|_many)?)\s+([^\s!][^\s]*)(\s*
  * @param {number} maxDepth  Maximum recursion depth (default 8).
  * @returns {Promise<{text: string, count: number, errors: string[]}>}
  */
-async function resolveIncludes(source, maxDepth = 8) {
+export async function resolveIncludes(source, maxDepth = 8, options = {}) {
+  const includeBaseUrl = options.includeBaseUrl || resolveIncludeBaseUrl();
+  const stdlibBaseUrl = options.stdlibBaseUrl || resolveStdlibBaseUrl();
+  const fetchFn = options.fetchFn || fetch;
   let count = 0;
   const errors = [];
 
@@ -106,22 +146,22 @@ async function resolveIncludes(source, maxDepth = 8) {
           // Angle-bracket form → resolve against stdlib base, add .puml if no ext.
           const withExt = /\.\w+$/.test(target) ? target : `${target}.puml`;
           try {
-            url = new URL(withExt, STDLIB_BASE_URL).toString();
+            url = new URL(withExt, stdlibBaseUrl).toString();
           } catch {
-            url = STDLIB_BASE_URL + withExt;
+            url = stdlibBaseUrl + withExt;
           }
         } else {
           // Relative or double-quoted path → resolve against examples/include base.
           try {
-            url = new URL(target, INCLUDE_BASE_URL).toString();
+            url = new URL(target, includeBaseUrl).toString();
           } catch {
-            url = INCLUDE_BASE_URL + target;
+            url = includeBaseUrl + target;
           }
         }
       }
 
       try {
-        const resp = await fetch(url, { mode: 'cors' });
+        const resp = await fetchFn(url, { mode: 'cors' });
         if (!resp.ok) {
           const msg = `include failed: ${url} (HTTP ${resp.status})`;
           errors.push(msg);
@@ -159,19 +199,302 @@ async function resolveIncludes(source, maxDepth = 8) {
 // Use a minimal sequence diagram as the default; the previous multi-actor
 // sign-in flow triggered E_FAMILY_MIXED because it mixed deployment syntax
 // into a component diagram context during WASM parsing.
-const DEFAULT_SOURCE = `@startuml
+export const DEFAULT_SOURCE = `@startuml
 title Welcome to puml
 Alice -> Bob: Hello
 Bob --> Alice: World
 @enduml
 `;
 
-const STORAGE_KEY = 'puml-editor.source';
-const FRONTEND_STORAGE_KEY = 'puml-editor.frontend';
+export const DRAFT_STORAGE_KEY = 'puml.studio.draft.v1';
+export const INCLUDE_PILL_DETAIL_ID = 'include-pill-detail';
+
+const ALLOWED_FRONTENDS = new Set(['auto', 'plantuml', 'picouml', 'mermaid']);
+const START_DIRECTIVE_RE = /^\s*@start([a-z0-9_-]+)/im;
+const END_DIRECTIVE_RE = /^\s*@end([a-z0-9_-]+)/im;
+const PASTE_REFRAME_REPLACE_RATIO = 0.8;
+const ALLOWED_DIAG_SEVERITIES = new Set(['error', 'warn', 'info']);
+
+function getSessionStorageSafe() {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeDraftFrontend(frontend) {
+  const value = String(frontend || '').trim().toLowerCase();
+  return ALLOWED_FRONTENDS.has(value) ? value : 'auto';
+}
+
+export function parseStudioUrlOverrides({ search = '', hash = '' } = {}) {
+  const query = new URLSearchParams(search);
+  const rawHash = String(hash || '').replace(/^#/, '');
+  const hashParams = rawHash.includes('=')
+    ? new URLSearchParams(rawHash)
+    : new URLSearchParams();
+
+  const exampleId = (
+    query.get('open')
+    || query.get('example')
+    || hashParams.get('example')
+    || ''
+  ).trim();
+
+  const hasCodeOverride = hashParams.has('code') && hashParams.get('code') !== '';
+  const code = hasCodeOverride ? hashParams.get('code') : null;
+
+  const frontend = (
+    query.get('frontend')
+    || query.get('dialect')
+    || hashParams.get('frontend')
+    || hashParams.get('dialect')
+    || ''
+  ).trim();
+
+  return {
+    exampleId,
+    code,
+    frontend,
+    hasExplicitOverride: Boolean(exampleId || hasCodeOverride),
+  };
+}
 
 // Browsers may deny storage even on read. Editing still works in memory.
-function readSetting(key) {
-  try { return localStorage.getItem(key); } catch { return null; }
+export function loadDraft({
+  storage = getSessionStorageSafe(),
+  defaultSource = DEFAULT_SOURCE,
+} = {}) {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.source !== 'string') return null;
+    const frontend = normalizeDraftFrontend(parsed.frontend);
+    if (parsed.source === defaultSource && frontend === 'auto') {
+      return null;
+    }
+    return {
+      source: parsed.source,
+      frontend,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveDraft(
+  { source, frontend = 'auto' } = {},
+  {
+    storage = getSessionStorageSafe(),
+    defaultSource = DEFAULT_SOURCE,
+  } = {},
+) {
+  if (!storage || typeof source !== 'string') return false;
+  const normalizedFrontend = normalizeDraftFrontend(frontend);
+  try {
+    if (source === defaultSource && normalizedFrontend === 'auto') {
+      storage.removeItem(DRAFT_STORAGE_KEY);
+      return true;
+    }
+    storage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        v: 1,
+        source,
+        frontend: normalizedFrontend,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearDraft({ storage = getSessionStorageSafe() } = {}) {
+  if (!storage) return false;
+  try {
+    storage.removeItem(DRAFT_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveInitialStudioState({
+  search = '',
+  hash = '',
+  storage = getSessionStorageSafe(),
+  defaultSource = DEFAULT_SOURCE,
+} = {}) {
+  const overrides = parseStudioUrlOverrides({ search, hash });
+  const savedDraft = overrides.hasExplicitOverride
+    ? null
+    : loadDraft({ storage, defaultSource });
+
+  const initialSource = overrides.code !== null
+    ? overrides.code
+    : (savedDraft ? savedDraft.source : defaultSource);
+
+  const initialFrontend = normalizeDraftFrontend(
+    overrides.frontend || (savedDraft ? savedDraft.frontend : 'auto'),
+  );
+
+  return {
+    initialSource,
+    initialFrontend,
+    exampleId: overrides.code !== null ? '' : overrides.exampleId,
+    restoredDraft: Boolean(savedDraft),
+    hasExplicitOverride: overrides.hasExplicitOverride,
+  };
+}
+
+export function makeEditorThemeExtension(isLight) {
+  return EditorView.theme({}, { dark: !isLight });
+}
+
+export function bindColorSchemeTheme({
+  matchMediaFn = (query) => (typeof window !== 'undefined' ? window.matchMedia?.(query) : null),
+  onThemeChange,
+} = {}) {
+  const mql = typeof matchMediaFn === 'function'
+    ? matchMediaFn('(prefers-color-scheme: light)')
+    : null;
+  const isLight = Boolean(mql?.matches);
+  let detach = () => {};
+
+  if (mql && typeof onThemeChange === 'function') {
+    const handler = (event) => {
+      const nextIsLight = typeof event?.matches === 'boolean'
+        ? event.matches
+        : Boolean(mql.matches);
+      onThemeChange(nextIsLight);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handler);
+      detach = () => mql.removeEventListener?.('change', handler);
+    } else if (typeof mql.addListener === 'function') {
+      mql.addListener(handler);
+      detach = () => mql.removeListener?.(handler);
+    }
+  }
+
+  return { isLight, mql, detach };
+}
+
+/**
+ * Detect whether a CodeMirror paste transaction replaces the document as a whole
+ * (majority/all of prior text, pasting into an empty editor, or replacing the
+ * `@start...` header with a new diagram header or complete diagram block) while
+ * leaving incremental edits, small inline pastes, and error->valid recovery
+ * untouched so prior zoom and scroll stay preserved.
+ */
+export function isFullDocumentPasteTransaction(tr, { lastGoodSource = null } = {}) {
+  if (!tr || !tr.docChanged) return false;
+  if (typeof tr.isUserEvent !== 'function' || !tr.isUserEvent('input.paste')) {
+    return false;
+  }
+
+  const oldDoc = tr.startState?.doc;
+  const newDoc = tr.newDoc ?? tr.state?.doc;
+  if (!oldDoc || !newDoc) return false;
+
+  const oldText = oldDoc.toString();
+  const newText = newDoc.toString();
+  if (newText.trim() === oldText.trim()) return false;
+  if (lastGoodSource !== null && newText === lastGoodSource) return false;
+
+  if (!tr.changes || typeof tr.changes.iterChanges !== 'function') {
+    return false;
+  }
+
+  let replacedChars = 0;
+  let insertedChars = 0;
+  let minFromA = Infinity;
+  let maxToA = -Infinity;
+  const insertedChunks = [];
+
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    replacedChars += Math.max(0, toA - fromA);
+    insertedChars += Math.max(0, toB - fromB);
+    if (fromA < minFromA) minFromA = fromA;
+    if (toA > maxToA) maxToA = toA;
+    if (inserted) insertedChunks.push(inserted.toString());
+  });
+
+  if (insertedChars === 0) return false;
+
+  const oldLen = oldDoc.length;
+  const oldTrimmedLen = oldText.trim().length;
+
+  // Pasting a diagram into an empty or whitespace-only document.
+  if (oldTrimmedLen === 0) {
+    return newText.trim().length > 0;
+  }
+
+  // Paste replaces >= 80% of the prior document length.
+  if (oldLen > 0 && replacedChars / oldLen >= PASTE_REFRAME_REPLACE_RATIO) {
+    return true;
+  }
+
+  // Paste replaces the document's @start... header with a different diagram
+  // header or a complete @start...@end... diagram block.
+  const oldStartMatch = START_DIRECTIVE_RE.exec(oldText);
+  if (oldStartMatch) {
+    const startIdx = oldStartMatch.index;
+    const startEnd = startIdx + oldStartMatch[0].length;
+    const touchesStartHeader = minFromA <= startEnd && maxToA >= startIdx;
+    if (touchesStartHeader) {
+      const insertedText = insertedChunks.join('\n');
+      const newStartMatch = START_DIRECTIVE_RE.exec(insertedText);
+      const insertedCompleteBlock = Boolean(newStartMatch && END_DIRECTIVE_RE.test(insertedText));
+      const changedDiagramStart = Boolean(
+        newStartMatch && newStartMatch[1].toLowerCase() !== oldStartMatch[1].toLowerCase(),
+      );
+      if (insertedCompleteBlock || changedDiagramStart) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function shouldReframeForUpdate(update, options = {}) {
+  if (!update || !update.docChanged || !Array.isArray(update.transactions)) {
+    return false;
+  }
+  return update.transactions.some((tr) => isFullDocumentPasteTransaction(tr, options));
+}
+
+export function canRestoreLastGoodSource(lastGood, currentSource) {
+  return typeof lastGood === 'string' && lastGood.length > 0 && lastGood !== currentSource;
+}
+
+export function createLastGoodTracker(initialSource = null) {
+  let lastGood = typeof initialSource === 'string' && initialSource.length > 0
+    ? initialSource
+    : null;
+  return {
+    get() {
+      return lastGood;
+    },
+    recordSuccess(source, pageCount, includeErrorCount = 0) {
+      if (typeof source === 'string' && source.length > 0 && pageCount > 0 && includeErrorCount === 0) {
+        lastGood = source;
+      }
+      return lastGood;
+    },
+    canRestore(currentSource) {
+      return canRestoreLastGoodSource(lastGood, currentSource);
+    },
+    reset() {
+      lastGood = null;
+    },
+  };
 }
 
 // Map CodeMirror highlight tags (from the StreamLanguage token names) to our
@@ -196,6 +519,8 @@ let manifest;
 let base;
 let previewViewport;
 const langCompartment = new Compartment();
+const themeCompartment = new Compartment();
+let detachColorSchemeListener = null;
 
 // Track the source of the currently-selected example so that Reset can restore
 // it rather than always falling back to DEFAULT_SOURCE.
@@ -204,6 +529,9 @@ let currentExampleId = '';
 let exampleRevision = 0;
 let examplePending = false;
 let previewDownloadReady = false;
+let suppressDraftSave = false;
+let pendingPasteReframe = false;
+const lastGoodTracker = createLastGoodTracker();
 
 function updateDownloadAvailability() {
   document.getElementById('download-btn').disabled = examplePending || !previewDownloadReady;
@@ -285,7 +613,9 @@ async function init() {
   document.getElementById('reset-btn').addEventListener('click', () => {
     // Restore to the currently-selected example when one is active; otherwise
     // fall back to the built-in default (bug 2).
-    setSource(currentExampleSource ?? DEFAULT_SOURCE);
+    clearDraft();
+    pendingPasteReframe = false;
+    setSource(currentExampleSource ?? DEFAULT_SOURCE, { persistDraft: false });
     render();
   });
 
@@ -327,24 +657,39 @@ async function init() {
       }
     });
   }
+  const initialState = resolveInitialStudioState({
+    search: window.location.search,
+    hash: window.location.hash,
+  });
+
   const frontendPicker = document.getElementById('frontend-picker');
   if (frontendPicker) {
-    const savedFrontend = readSetting(FRONTEND_STORAGE_KEY);
-    const queryFrontend = new URLSearchParams(window.location.search).get('frontend')
-      || new URLSearchParams(window.location.search).get('dialect');
-    frontendPicker.value = queryFrontend || savedFrontend || 'auto';
+    frontendPicker.value = initialState.initialFrontend;
     frontendPicker.addEventListener('change', () => {
-      try { localStorage.setItem(FRONTEND_STORAGE_KEY, frontendPicker.value); } catch {}
+      saveDraft({
+        source: view ? view.state.doc.toString() : DEFAULT_SOURCE,
+        frontend: frontendPicker.value,
+      });
       render();
     });
   }
 
+  detachColorSchemeListener?.();
+  const initialTheme = bindColorSchemeTheme({
+    onThemeChange: (nextIsLight) => {
+      if (!view) return;
+      view.dispatch({
+        effects: themeCompartment.reconfigure(makeEditorThemeExtension(nextIsLight)),
+      });
+    },
+  });
+  detachColorSchemeListener = initialTheme.detach;
+
   // Build the editor.
-  const initial = readSetting(STORAGE_KEY) || DEFAULT_SOURCE;
   view = new EditorView({
     parent: document.getElementById('editor-host'),
     state: EditorState.create({
-      doc: initial,
+      doc: initialState.initialSource,
       extensions: [
         basicSetup,
         history(),
@@ -355,13 +700,21 @@ async function init() {
         }]),
         langCompartment.of(pumlLanguage),
         syntaxHighlighting(highlightStyle),
-        EditorView.theme({}, { dark: true }),
+        themeCompartment.of(makeEditorThemeExtension(initialTheme.isLight)),
         EditorView.contentAttributes.of({ 'aria-label': 'Diagram source' }),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             // An edit or reset must win over a still-loading example.
             const text = u.state.doc.toString();
-            try { localStorage.setItem(STORAGE_KEY, text); } catch {}
+            if (!suppressDraftSave) {
+              saveDraft({
+                source: text,
+                frontend: document.getElementById('frontend-picker')?.value || 'auto',
+              });
+            }
+            if (shouldReframeForUpdate(u, { lastGoodSource: lastGoodTracker.get() })) {
+              pendingPasteReframe = true;
+            }
             scheduleAutoRender();
             cancelPendingExample();
           }
@@ -372,12 +725,11 @@ async function init() {
 
   setStatus('editor', 'Ready. Ctrl/⌘+Enter to render.', 'ok');
 
-  // Open via ?open=family/name; otherwise render the current source.
-  const params = new URLSearchParams(window.location.search);
-  const open = params.get('open');
-  if (open) {
-    picker.value = open;
-    await openExampleById(open);
+  // Open via ?open=family/name, ?example=family/name, or #example=family/name;
+  // otherwise render the current source (#code= override, restored draft, or default).
+  if (initialState.exampleId) {
+    if (picker) picker.value = initialState.exampleId;
+    await openExampleById(initialState.exampleId);
   }
   if (currentExampleSource === null) render();
 }
@@ -402,10 +754,29 @@ function scheduleAutoRender() {
   renderTimer = setTimeout(render, 400);
 }
 
-function setSource(text) {
-  view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: text },
-  });
+function setSource(text, { persistDraft = false } = {}) {
+  const prevSuppress = suppressDraftSave;
+  suppressDraftSave = !persistDraft;
+  try {
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+    });
+  } finally {
+    suppressDraftSave = prevSuppress;
+  }
+}
+
+export function restoreLastGoodSource() {
+  if (!view) return false;
+  const lastGood = lastGoodTracker.get();
+  if (!canRestoreLastGoodSource(lastGood, view.state.doc.toString())) {
+    return false;
+  }
+  pendingPasteReframe = false;
+  setSource(lastGood, { persistDraft: true });
+  render();
+  view.focus();
+  return true;
 }
 
 async function openExampleById(id) {
@@ -433,10 +804,12 @@ async function openExampleById(id) {
     currentExampleId = id;
     currentPageIndex = 0;
     document.getElementById('page-picker').selectedIndex = 0;
+    pendingPasteReframe = false;
     previewViewport?.requestReframe();
     // Record source so Reset can restore the example (bug 2).
     currentExampleSource = text;
-    setSource(text);
+    clearDraft();
+    setSource(text, { persistDraft: false });
     setStatus('editor', `Loaded ${ex.familyLabel} / ${ex.title}.`, 'ok');
     render();
   } catch (e) {
@@ -490,8 +863,18 @@ async function render() {
   const includeDiags = includeErrors.map((msg) => ({ severity: 'warn', message: msg }));
 
   if (result.ok) {
-    setPreviewPages(result.svgs);
     const pages = result.svgs.length;
+    if (pendingPasteReframe) {
+      pendingPasteReframe = false;
+      if (rawSource !== lastGoodTracker.get()) {
+        currentPageIndex = 0;
+        const pagePicker = document.getElementById('page-picker');
+        if (pagePicker) pagePicker.selectedIndex = 0;
+        previewViewport?.requestReframe();
+      }
+    }
+    setPreviewPages(result.svgs);
+    lastGoodTracker.recordSuccess(rawSource, pages, includeErrors.length);
     let statusMsg = pages > 1 ? `Rendered ${pages} pages.` : 'Rendered.';
     if (includeCount > 0) {
       statusMsg += ` ${includeCount} include(s) resolved.`;
@@ -508,6 +891,7 @@ async function render() {
     showIncludePill(includeCount, includeErrors);
   } else {
     setPreviewPages([]);
+    const allowRestoreLastGood = lastGoodTracker.canRestore(rawSource);
     const diag = result.diagnostics?.[0];
     // If the WASM still sees an E_INCLUDE_NOT_SUPPORTED_WASM it means the JS
     // pre-processor couldn't resolve the include (e.g. non-URL relative path
@@ -533,7 +917,7 @@ async function render() {
           </div>`);
       }
       setStatus('preview', 'Some includes unresolved — see diagnostics.', 'warn');
-      showDiagnosticsPanel(allDiags);
+      showDiagnosticsPanel(allDiags, { allowRestoreLastGood });
       showIncludePill(includeCount, includeErrors);
     } else {
       showPreviewPlaceholder(`
@@ -542,7 +926,7 @@ async function render() {
           <p>${escapeHtml(diagnosticLabel(diag))}</p>
         </div>`);
       setStatus('preview', diag?.line ? `Render error at line ${diag.line}.` : 'Render error.', 'bad');
-      showDiagnosticsPanel([...includeDiags, ...(result.diagnostics || [])]);
+      showDiagnosticsPanel([...includeDiags, ...(result.diagnostics || [])], { allowRestoreLastGood });
       showIncludePill(includeCount, includeErrors);
     }
   }
@@ -620,27 +1004,42 @@ function downloadSvg() {
  *
  * @param {Array<{severity?: string, message?: string, line?: number, column?: number}>} diags
  */
-function showDiagnosticsPanel(diags) {
+export function showDiagnosticsPanel(
+  diags,
+  { allowRestoreLastGood = false, onRestoreLastGood = restoreLastGoodSource } = {},
+) {
   const panel = document.getElementById('diagnostics-panel');
   if (!panel) return;
-  if (!diags || diags.length === 0) {
+  const rows = Array.isArray(diags) ? diags : [];
+  if (rows.length === 0 && !allowRestoreLastGood) {
     panel.hidden = true;
     panel.innerHTML = '';
     return;
   }
   panel.hidden = false;
-  panel.innerHTML = diags.map((d) => {
-    const sev = d.severity || 'error';
-    const msg = escapeHtml(d.message || 'Render failed.');
+  const effectiveRows = rows.length > 0
+    ? rows
+    : [{ severity: 'error', message: 'Render failed.' }];
+  const rowsHtml = effectiveRows.map((d) => {
+    const sev = ALLOWED_DIAG_SEVERITIES.has(d?.severity) ? d.severity : 'error';
+    const msg = escapeHtml(d?.message || 'Render failed.');
     let locHtml = '';
-    if (d.line) {
-      const col = d.column || 1;
+    const lineNum = Number.isInteger(d?.line) && d.line > 0 ? d.line : 0;
+    if (lineNum) {
+      const hasExplicitCol = Number.isInteger(d?.column) && d.column > 0;
+      const colNum = hasExplicitCol ? d.column : 1;
       // The link text and aria-label describe the position; clicking it jumps
       // the CM6 cursor to that line/col without scrolling the page.
-      locHtml = `<button class="diag-loc" data-line="${d.line}" data-col="${col}" title="Jump to line ${d.line}, col ${col}" aria-label="Jump to line ${d.line}, col ${col}">line ${d.line}${d.column ? `, col ${col}` : ''}</button>`;
+      locHtml = `<button type="button" class="diag-loc" data-line="${lineNum}" data-col="${colNum}" title="Jump to line ${lineNum}, col ${colNum}" aria-label="Jump to line ${lineNum}, col ${colNum}">line ${lineNum}${hasExplicitCol ? `, col ${colNum}` : ''}</button>`;
     }
     return `<div class="diag-row diag-${sev}">${locHtml}<span class="diag-msg">${msg}</span></div>`;
   }).join('');
+
+  const restoreHtml = allowRestoreLastGood
+    ? '<div class="diag-actions"><button id="restore-last-good-btn" class="diag-restore-btn" type="button">Restore last valid source</button></div>'
+    : '';
+
+  panel.innerHTML = rowsHtml + restoreHtml;
 
   // Wire up jump-to-line buttons.
   panel.querySelectorAll('.diag-loc').forEach((btn) => {
@@ -651,6 +1050,13 @@ function showDiagnosticsPanel(diags) {
       jumpToPosition(line, col);
     });
   });
+
+  const restoreBtn = panel.querySelector('#restore-last-good-btn');
+  if (restoreBtn && typeof onRestoreLastGood === 'function') {
+    restoreBtn.addEventListener('click', () => {
+      onRestoreLastGood();
+    });
+  }
 }
 
 /**
@@ -688,19 +1094,48 @@ function setStatus(which, message, kind = 'ok', revertAfter = false) {
   }
 }
 
+let cleanupIncludePillDismiss = null;
+
+function detachIncludePillDismiss() {
+  if (typeof cleanupIncludePillDismiss === 'function') {
+    cleanupIncludePillDismiss();
+    cleanupIncludePillDismiss = null;
+  }
+}
+
+export function setIncludeDetailExpanded(pill, expanded) {
+  if (!pill) return false;
+  const detail = pill.querySelector('.include-pill-detail');
+  if (!detail) {
+    pill.setAttribute('aria-expanded', 'false');
+    detachIncludePillDismiss();
+    return false;
+  }
+  const next = Boolean(expanded);
+  pill.setAttribute('aria-expanded', next ? 'true' : 'false');
+  detail.hidden = !next;
+  detail.style.display = next ? '' : 'none';
+  if (!next) {
+    detachIncludePillDismiss();
+  }
+  return next;
+}
+
 /**
  * Update (or hide) the include-resolved pill in the preview status bar.
  * @param {number} count  Number of includes successfully fetched.
  * @param {string[]} errors  List of error messages from failed includes.
  */
-function showIncludePill(count, errors) {
+export function showIncludePill(count, errors = []) {
   const bar = document.getElementById('preview-status');
-  if (!bar) return;
-  // Remove any existing pill first.
+  if (!bar) return null;
+  // Remove any existing pill and Escape listener first.
+  detachIncludePillDismiss();
   bar.querySelector('.include-pill')?.remove();
-  if (count === 0 && errors.length === 0) return;
+  if (count === 0 && errors.length === 0) return null;
 
-  const pill = document.createElement('span');
+  const pill = document.createElement('button');
+  pill.type = 'button';
   pill.className = 'include-pill';
   const hasErrors = errors.length > 0;
   if (count > 0 && !hasErrors) {
@@ -716,40 +1151,67 @@ function showIncludePill(count, errors) {
     pill.title = errors.join('\n');
     pill.classList.add('include-pill-warn');
   }
-  // Make the pill expandable: clicking shows a tooltip-style popover with URLs.
-  pill.setAttribute('role', 'button');
-  pill.setAttribute('tabindex', '0');
-  pill.addEventListener('click', () => toggleIncludeDetail(pill, count, errors));
-  pill.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleIncludeDetail(pill, count, errors); }
-  });
-  bar.appendChild(pill);
-}
 
-function toggleIncludeDetail(pill, count, errors) {
-  const existing = pill.querySelector('.include-pill-detail');
-  if (existing) { existing.remove(); return; }
   const detail = document.createElement('span');
+  detail.id = INCLUDE_PILL_DETAIL_ID;
   detail.className = 'include-pill-detail';
   const lines = [];
   if (count > 0) lines.push(`${count} resolved`);
   errors.forEach((e) => lines.push(`✗ ${e}`));
   detail.textContent = lines.join(' | ');
+  detail.hidden = true;
+  detail.style.display = 'none';
+  detail.style.textAlign = 'left';
   pill.appendChild(detail);
+
+  pill.setAttribute('aria-expanded', 'false');
+  pill.setAttribute('aria-controls', INCLUDE_PILL_DETAIL_ID);
+
+  const onDocumentKeyDown = (e) => {
+    if (e.key !== 'Escape') return;
+    if (pill.getAttribute('aria-expanded') !== 'true') {
+      detachIncludePillDismiss();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation?.();
+    setIncludeDetailExpanded(pill, false);
+  };
+
+  pill.addEventListener('click', () => {
+    const willExpand = pill.getAttribute('aria-expanded') !== 'true';
+    setIncludeDetailExpanded(pill, willExpand);
+    if (willExpand) {
+      detachIncludePillDismiss();
+      document.addEventListener('keydown', onDocumentKeyDown, true);
+      cleanupIncludePillDismiss = () => document.removeEventListener('keydown', onDocumentKeyDown, true);
+    }
+  });
+  pill.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && pill.getAttribute('aria-expanded') === 'true') {
+      e.preventDefault();
+      e.stopPropagation?.();
+      setIncludeDetailExpanded(pill, false);
+    }
+  });
+  bar.appendChild(pill);
+  return pill;
 }
 
-function escapeHtml(s) {
+export function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-init().catch((err) => {
-  setStatus('editor', `Editor failed to start: ${err.message || err}`, 'bad');
-  // Also surface in the preview pane so users see something went wrong even
-  // if they don't notice the status bar.
-  showPreviewPlaceholder(`
-    <div class="preview-placeholder">
-      <span class="pill">startup error</span>
-      <p>${escapeHtml(err.message || String(err))}</p>
-    </div>`);
-  console.error(err);
-});
+if (typeof document !== 'undefined' && !globalThis.__PUML_EDITOR_NO_AUTO_INIT__) {
+  init().catch((err) => {
+    setStatus('editor', `Editor failed to start: ${err.message || err}`, 'bad');
+    // Also surface in the preview pane so users see something went wrong even
+    // if they don't notice the status bar.
+    showPreviewPlaceholder(`
+      <div class="preview-placeholder">
+        <span class="pill">startup error</span>
+        <p>${escapeHtml(err.message || String(err))}</p>
+      </div>`);
+    console.error(err);
+  });
+}
