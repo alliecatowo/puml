@@ -1,13 +1,20 @@
 name: Dependabot auto-merge
 
-# Standard pattern from GitHub's docs ("Automating Dependabot with GitHub Actions").
-# Patch and minor updates are approved and set to auto-merge; GitHub then merges
-# them only once the branch's REQUIRED status checks pass (see the `require-ci`
-# ruleset), so a PR that breaks CI never lands. Major updates are labelled and
-# left for a human. pull_request_target is safe here: this job never checks out
-# or runs code from the PR, it only reads Dependabot's metadata.
+# Patch and minor updates are set to auto-merge; GitHub merges them only once
+# the branch rules (approval and required status checks) are satisfied.
+# Other updates are left for a human; major updates are also labelled.
+# This job never merges and never approves. Approval comes from a reviewer
+# outside this workflow (the ApprovaBot GitHub App). Without one the PR waits.
+# It fails closed: auto-merge is enabled only if the base branch requires a
+# status check and an approval that a new push dismisses, and this token cannot
+# bypass any of those rules.
+# Trigger: pull_request, because pull_request_target runs fail at startup here.
+# Token: read-only by default on Dependabot runs, and raised by the permissions
+# block below:
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-on-actions
+# This job holds a write token, so it must never check out or run code from the PR.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -17,7 +24,16 @@ permissions:
 jobs:
   dependabot:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    timeout-minutes: 5
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
@@ -25,20 +41,47 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Approve and enable auto-merge (patch and minor)
+      # An earlier revision of this PR may have been a patch or minor update.
+      - name: Withdraw auto-merge this workflow enabled earlier
+        if: github.event.pull_request.auto_merge.enabled_by.login == 'github-actions[bot]'
+        run: gh pr merge --disable-auto "$PR_URL"
+
+      - name: Enable auto-merge (patch and minor)
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: |
-          gh pr review --approve "$PR_URL" || echo "approval not possible, relying on required checks only"
-          gh pr merge --auto --squash "$PR_URL"
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_ID: ${{ github.event.pull_request.node_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          rules="$(gh api --paginate "repos/${GH_REPO}/rules/branches/${BASE_REF}")"
+          review_rules="$(jq -r '.[] | select(.type == "pull_request"
+            and .parameters.required_approving_review_count >= 1
+            and .parameters.dismiss_stale_reviews_on_push) | .ruleset_id' <<<"$rules")"
+          check_rules="$(jq -r '.[] | select(.type == "required_status_checks"
+            and (.parameters.required_status_checks | length) >= 1) | .ruleset_id' <<<"$rules")"
+          if [[ -z "$review_rules" || -z "$check_rules" ]]; then
+            echo "::error::Auto-merge not enabled: ${BASE_REF} must require a status check and an approval that new pushes dismiss."
+            exit 1
+          fi
+          for id in $(printf '%s\n' "$review_rules" "$check_rules" | sort -u); do
+            bypass="$(gh api "repos/${GH_REPO}/rulesets/${id}" --jq '.current_user_can_bypass // "unknown"')"
+            if [[ "$bypass" != "never" ]]; then
+              echo "::error::Auto-merge not enabled: this token's bypass for ruleset ${id} is '${bypass}', not 'never'."
+              exit 1
+            fi
+          done
+          # Unlike `gh pr merge --auto`, this mutation cannot merge immediately,
+          # and it refuses a PR whose head has moved.
+          gh api graphql -f id="$PR_ID" -f oid="$HEAD_SHA" -f query='
+            mutation($id: ID!, $oid: GitObjectID!) {
+              enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $oid, mergeMethod: SQUASH}) {
+                clientMutationId
+              }
+            }'
 
       - name: Label major updates for manual review
         if: steps.metadata.outputs.update-type == 'version-update:semver-major'
         run: |
           gh label create major-update --color D93F0B --description "Major version bump, needs a human" 2>/dev/null || true
           gh pr edit "$PR_URL" --add-label major-update
-        env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
