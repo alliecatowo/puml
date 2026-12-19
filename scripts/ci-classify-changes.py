@@ -128,6 +128,30 @@ DIFF_ORACLE_SMOKE_EXACT = {
 }
 
 
+# The extension has its own Node job. Rust tests also read the grammar, so
+# changing it keeps the full gate.
+VSCODE_PREFIX = "extensions/vscode/"
+VSCODE_RUST_READ_PREFIXES = ("extensions/vscode/syntaxes/",)
+
+# Changes that can affect activation or the language server also run the real
+# VS Code extension host.
+VSCODE_HOST_EXACT = {
+    "extensions/vscode/package.json",
+    "extensions/vscode/package-lock.json",
+    "extensions/vscode/tsconfig.json",
+    "src/api/lsp.rs",
+    "src/bin/puml-lsp.rs",
+    "scripts/ci-classify-changes.py",
+    ".github/workflows/pr-gate.yml",
+}
+
+VSCODE_HOST_PREFIXES = (
+    "extensions/vscode/src/",
+    "extensions/vscode/tests/",
+    "src/bin/lsp_adapter/",
+)
+
+
 def is_markdown(path: str) -> bool:
     return path.endswith(".md")
 
@@ -147,12 +171,24 @@ def classify(paths: list[str]) -> dict[str, bool]:
     run_oracle = False
     run_oracle_smoke = False
     run_diff_oracle_smoke = False
+    run_vscode = False
+    run_vscode_host = False
 
     for path in paths:
         if not path:
             continue
 
         handled = False
+
+        if path in VSCODE_HOST_EXACT or path.startswith(VSCODE_HOST_PREFIXES):
+            run_vscode = True
+            run_vscode_host = True
+
+        if path.startswith(VSCODE_PREFIX) and not is_markdown(path):
+            run_vscode = True
+            if path.startswith(VSCODE_RUST_READ_PREFIXES):
+                run_full_gate = True
+            continue
 
         if path in WASM_CHECK_EXACT or path.startswith(WASM_CHECK_PREFIXES):
             run_wasm_check = True
@@ -226,6 +262,8 @@ def classify(paths: list[str]) -> dict[str, bool]:
         run_oracle = True
         run_oracle_smoke = True
         run_diff_oracle_smoke = True
+        run_vscode = True
+        run_vscode_host = True
 
     return {
         "run_full_gate": run_full_gate,
@@ -238,6 +276,8 @@ def classify(paths: list[str]) -> dict[str, bool]:
         "run_oracle": run_oracle,
         "run_oracle_smoke": run_oracle_smoke,
         "run_diff_oracle_smoke": run_diff_oracle_smoke,
+        "run_vscode": run_vscode,
+        "run_vscode_host": run_vscode_host,
     }
 
 
