@@ -75,6 +75,15 @@ impl SpecializedFamily {
         }
     }
 
+    /// Math and LaTeX are one block kind to the parser, so either closes the other.
+    fn alias(self) -> Option<Self> {
+        match self {
+            Self::Math => Some(Self::Latex),
+            Self::Latex => Some(Self::Math),
+            _ => None,
+        }
+    }
+
     fn end_tag(self) -> &'static str {
         match self {
             Self::Regex => "@endregex",

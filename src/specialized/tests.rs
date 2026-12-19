@@ -150,16 +150,6 @@ fn mismatched_or_unclosed_or_unexpected_end_markers_emit_explicit_diagnostics() 
         err.message
     );
 
-    let mismatched_latex = "@startmath\nf(x) = x^2\n@endlatex\n";
-    let err = try_render_specialized(mismatched_latex)
-        .expect("recognized opening tag")
-        .expect_err("mismatched @endlatex must fail");
-    assert!(
-        err.message.contains("E_BLOCK_MISMATCH"),
-        "unexpected error: {}",
-        err.message
-    );
-
     let unclosed = "@startregex\n[a-z]+\n";
     let err = try_render_specialized(unclosed)
         .expect("recognized opening tag")
@@ -377,4 +367,16 @@ fn markers_embedded_mid_line_in_body_render_and_second_specialized_block_is_not_
         "unexpected error: {}",
         api_err.message
     );
+}
+
+#[test]
+fn math_and_latex_end_tags_are_interchangeable() {
+    for source in [
+        "@startmath\nx^2\n@endlatex\n",
+        "@startlatex\nx^2\n@endmath\n",
+    ] {
+        let result = try_render_specialized(source).expect("specialized source");
+        let svg = result.expect("alias end tag renders");
+        assert!(!svg.contains(">@</text>"), "{source:?} leaked the end tag");
+    }
 }

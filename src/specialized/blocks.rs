@@ -154,15 +154,20 @@ pub(super) fn extract_single_specialized_block<'a>(
         trimmed_line_slice(source, start_offset, first_end);
 
     let mut cursor = first_body_offset;
-    let mut close_end: Option<usize> = None;
+    let mut close_end: Option<(usize, &str)> = None;
     while cursor < source.len() {
         let (line_end, next_cursor) = current_line_bounds(source, cursor);
         let (trimmed_start, trimmed_end, trimmed_line) =
             trimmed_line_slice(source, cursor, line_end);
         cursor = next_cursor;
 
-        if matches_marker(trimmed_line, family.end_tag()) {
-            close_end = Some(trimmed_start + family.end_tag().len());
+        let end_tag = [family]
+            .into_iter()
+            .chain(family.alias())
+            .map(SpecializedFamily::end_tag)
+            .find(|tag| matches_marker(trimmed_line, tag));
+        if let Some(end_tag) = end_tag {
+            close_end = Some((trimmed_start + end_tag.len(), end_tag));
             break;
         }
         let span = Span::new(trimmed_start, trimmed_end);
@@ -188,7 +193,7 @@ pub(super) fn extract_single_specialized_block<'a>(
         }
     }
 
-    let Some(block_end) = close_end else {
+    let Some((block_end, closing_tag)) = close_end else {
         return Err(Diagnostic::error_code(
             "E_SPECIALIZED_UNCLOSED_BLOCK",
             format!(
@@ -211,7 +216,8 @@ pub(super) fn extract_single_specialized_block<'a>(
     let raw_header = &source[start_offset..first_end];
     let clean_header = strip_inline_header_comment(raw_header);
     let has_crlf_after_header = source[first_end..].starts_with("\r\n");
-    if clean_header.len() == raw_header.len() && !has_crlf_after_header {
+    let uses_alias = closing_tag != family.end_tag();
+    if clean_header.len() == raw_header.len() && !has_crlf_after_header && !uses_alias {
         Ok(Cow::Borrowed(&source[start_offset..block_end]))
     } else {
         let body_and_close = &source[first_body_offset..block_end];
@@ -219,6 +225,11 @@ pub(super) fn extract_single_specialized_block<'a>(
         normalized.push_str(clean_header);
         normalized.push('\n');
         normalized.push_str(body_and_close);
+        if uses_alias {
+            // `strip_block` only strips the family's own tag.
+            normalized.truncate(normalized.len() - closing_tag.len());
+            normalized.push_str(family.end_tag());
+        }
         Ok(Cow::Owned(normalized))
     }
 }
