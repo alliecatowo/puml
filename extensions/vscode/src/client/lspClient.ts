@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import {
+  ExecuteCommandRequest,
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
@@ -74,6 +75,7 @@ const RESTART_BACKOFF_BASE_MS = 1000;
 export class PumlLspClient {
   private client: LanguageClient | undefined;
   private restartAttempts = 0;
+  private disposerRegistered = false;
 
   isRunning(): boolean {
     return this.client !== undefined;
@@ -113,6 +115,7 @@ export class PumlLspClient {
     this.client.setTrace(trace === 'messages' ? Trace.Messages : trace === 'verbose' ? Trace.Verbose : Trace.Off);
 
     try {
+      keepExtensionCommands(this.client, context);
       await this.client.start();
       this.restartAttempts = 0;
       out.appendLine('[puml-lsp] started successfully');
@@ -123,11 +126,14 @@ export class PumlLspClient {
       throw err;
     }
 
-    context.subscriptions.push({
-      dispose: () => {
-        void this.stop();
-      },
-    });
+    if (!this.disposerRegistered) {
+      this.disposerRegistered = true;
+      context.subscriptions.push({
+        dispose: () => {
+          void this.stop();
+        },
+      });
+    }
   }
 
   async stop(): Promise<void> {
@@ -242,6 +248,36 @@ export class PumlLspClient {
       arguments: [],
     });
   }
+}
+
+/**
+ * The language client registers a VS Code command for every ID the server
+ * advertises. IDs the extension contributes itself (e.g. puml.renderScene) are
+ * already registered, and a second registration throws partway through, leaving
+ * the earlier server commands behind to break the next restart. Skip those here
+ * so the server can keep advertising them to other clients.
+ *
+ * getFeature() and register() are the client's public API. If a future version
+ * changes them, warn and leave the client unpatched so the server still starts.
+ */
+function keepExtensionCommands(client: LanguageClient, context: vscode.ExtensionContext): void {
+  const contributed = new Set<string>(
+    (context.extension.packageJSON.contributes?.commands ?? []).map(
+      (c: { command: string }) => c.command
+    )
+  );
+  const feature = client.getFeature(ExecuteCommandRequest.method);
+  if (typeof feature?.register !== 'function') {
+    getOutputChannel().appendLine(
+      '[puml-lsp] cannot filter server commands: ExecuteCommand feature unavailable'
+    );
+    return;
+  }
+  const register = feature.register.bind(feature);
+  feature.register = (data) => {
+    const commands = data.registerOptions?.commands?.filter((id) => !contributed.has(id));
+    register(commands ? { ...data, registerOptions: { ...data.registerOptions, commands } } : data);
+  };
 }
 
 /**

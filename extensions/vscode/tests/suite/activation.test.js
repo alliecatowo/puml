@@ -14,8 +14,9 @@
 
 const assert = require('node:assert/strict');
 const vscode = require('vscode');
+const manifest = require('../../package.json');
 
-const EXTENSION_ID = 'puml.puml-vscode';
+const EXTENSION_ID = `${manifest.publisher}.${manifest.name}`;
 const TIMEOUT_MS = 10000;
 
 // Minimal .puml source for smoke renders
@@ -23,6 +24,28 @@ const HELLO_PUML = `@startuml
 Alice -> Bob: Hello
 Bob --> Alice: Hi
 @enduml`;
+
+// Advertised by puml-lsp and registered by the language client.
+const SERVER_COMMANDS = [
+  'puml.applyFormat',
+  'puml.renderSvg',
+  'puml.export',
+  'puml.explainDiagnostic',
+  'puml.languageService',
+];
+
+async function waitForCommands(ids, hint = '') {
+  const deadline = Date.now() + TIMEOUT_MS;
+  for (;;) {
+    const registered = await vscode.commands.getCommands(true);
+    const missing = ids.filter((id) => !registered.includes(id));
+    if (missing.length === 0) {
+      return;
+    }
+    assert.ok(Date.now() < deadline, `Commands not registered: ${missing.join(', ')}. ${hint}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
 
 suite('PUML Extension Activation', () => {
   let extension;
@@ -146,12 +169,42 @@ suite('PUML Live Preview', () => {
     }
   });
 
-  test('puml.lsp.restart does not throw', async function () {
-    this.timeout(TIMEOUT_MS);
-    try {
+  test('puml.lsp.restart can run repeatedly and keeps every command', async function () {
+    this.timeout(TIMEOUT_MS * 4);
+    // Fails rather than skips without a server, so broken registration cannot pass.
+    const hint = 'Is puml-lsp in puml.lsp.path, bin/ or PATH?';
+    const contributed = manifest.contributes.commands.map((c) => c.command);
+    await waitForCommands([...contributed, ...SERVER_COMMANDS], hint);
+    for (let i = 0; i < 3; i++) {
       await vscode.commands.executeCommand('puml.lsp.restart');
-    } catch (err) {
-      assert.fail(`puml.lsp.restart threw: ${err.message}`);
+      await waitForCommands([...contributed, ...SERVER_COMMANDS]);
+      // Round-trips to the new server; a stale registration would reject.
+      const surface = await vscode.commands.executeCommand('puml.languageService');
+      assert.strictEqual(surface.schema, 'puml.languageService');
+    }
+
+    // puml.renderScene must still be the extension's editor command.
+    await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+    let subscription;
+    let timer;
+    const opened = new Promise((resolve, reject) => {
+      subscription = vscode.workspace.onDidOpenTextDocument((d) => {
+        if (d.languageId === 'json') {
+          resolve(d);
+        }
+      });
+      timer = setTimeout(
+        () => reject(new Error('puml.renderScene opened no JSON document')),
+        TIMEOUT_MS
+      );
+    });
+    try {
+      await vscode.commands.executeCommand('puml.renderScene');
+      const scene = JSON.parse((await opened).getText());
+      assert.strictEqual(scene.schema, 'puml.renderScene');
+    } finally {
+      clearTimeout(timer);
+      subscription.dispose();
     }
   });
 

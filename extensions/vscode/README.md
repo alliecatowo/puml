@@ -84,11 +84,20 @@ Runs 35 fast Node.js unit tests covering: build artifact presence, source contra
 live-preview wiring, renderer module, export commands, check command, status bar,
 and `package.json` declarations. No VS Code process required.
 
-Full `@vscode/test-electron` integration tests (activation, preview panel, restart)
-are tracked in issue #401.
+The integration suite (activation, preview, commands, repeated language-server
+restarts) runs in a real VS Code extension host:
+
+```bash
+cargo build --bin puml-lsp            # from the repository root
+export PATH="<cargo target dir>/debug:$PATH"
+cd extensions/vscode
+npm run build && npm run test:electron
+```
+
+Set `VSCODE_EXECUTABLE_PATH` to reuse an installed VS Code instead of downloading one.
 
 ## Planned next steps
 
-- Wire `@vscode/test-electron` integration tests for activation, preview, and restart (issue #401).
+- Run the `@vscode/test-electron` suite in CI.
 - Add markdown fence preview integration.
 - PDF export once #444 lands.
