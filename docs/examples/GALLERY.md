@@ -6,8 +6,8 @@ product documentation and as a quick visual smoke pass.
 
 Current corpus snapshot:
 
-- `269` source diagrams under `docs/examples/`
-- `273` committed SVG renders under `docs/examples/`
+- `292` source diagrams under `docs/examples/`
+- `316` committed SVG renders under `docs/examples/`
 - `44` fixtures in `tests/visual_regression/manifest.json`
 - `30` reviewed PNG baselines under `tests/visual_baselines/`
 
@@ -40,7 +40,7 @@ examples are executable visual gates.
 
 | Family | Examples | Start Here | Gallery Role | Visual Gate Status |
 |---|---:|---|---|---|
-| [Sequence](sequence/) | 29 | [01_basic](sequence/01_basic.puml) / [svg](sequence/01_basic.svg) | Message flows, groups, themes, lifecycle, and nested refs. Theme variants live in [26_theme_gallery](sequence/26_theme_gallery.puml) (5-slice multi-block). | 3 PNG baselines; 1 high-risk manifest fixture deferred to #1113. |
+| [Sequence](sequence/) | 35 | [01_basic](sequence/01_basic.puml) / [svg](sequence/01_basic.svg) | Message flows, groups, themes, lifecycle, and nested refs. Theme variants live in [26_theme_gallery](sequence/26_theme_gallery.puml) (5-slice multi-block). | 3 PNG baselines; 1 high-risk manifest fixture deferred to #1113. |
 | [Class](class/) | 23 | [02_inheritance](class/02_inheritance.puml) / [svg](class/02_inheritance.svg) | Classes, members, packages, generics, and relation varieties. Design + architecture patterns consolidated into [17_design_patterns](class/17_design_patterns.puml) (9-slice multi-block) and [21_architecture_patterns](class/21_architecture_patterns.puml) (4-slice multi-block). | 2 PNG baselines; compactness/header cases deferred to #594/#1113. |
 | [Object](object/) | 6 | [01_basic](object/01_basic.puml) / [svg](object/01_basic.svg) | Objects, attributes, links, stereotypes, and map-like anchors. | 1 PNG baseline. |
 | [Use Case](usecase/) | 8 | [01_basic](usecase/01_basic.puml) / [svg](usecase/01_basic.svg) | Actors, use cases, boundaries, include/extend, and styles. | 1 PNG baseline; multi-boundary routing case deferred to #1113. |
@@ -48,8 +48,7 @@ examples are executable visual gates.
 | [Deployment](deployment/) | 8 | [03_cloud](deployment/03_cloud.puml) / [svg](deployment/03_cloud.svg) | Nodes, cloud resources, databases, Kubernetes, and mixed elements. | 2 PNG baselines; nested cloud/Kubernetes cases deferred to #1113. |
 | [C4](c4/) | 12 | [01_context](c4/01_context.puml) / [svg](c4/01_context.svg) | Context, container, component, SaaS, and landscape examples. | 1 PNG baseline; broader C4 baseline coverage tracked by #739. |
 | [State](state/) | 13 | [05_fork_join_choice](state/05_fork_join_choice.puml) / [svg](state/05_fork_join_choice.svg) | State machines, history, forks, joins, nested states, and style blocks. | 2 PNG baselines; nested composite fixture deferred to #1113. |
-| [Activity](activity/) | 18 | [02_if_then_else](activity/02_if_then_else.puml) / [svg](activity/02_if_then_else.svg) | Activity flows, decisions, forks, loops, partitions, and swimlanes. | 2 PNG baselines; lane ownership cases deferred to #1113. |
-| [Activity New](activity_new/) | 9 | [01_basic](activity_new/01_basic.puml) / [svg](activity_new/01_basic.svg) | New-syntax activity flow and partition examples. | Manifest coverage only; lane/note fixture deferred to #1113. |
+| [Activity](activity/) | 21 | [02_if_then_else](activity/02_if_then_else.puml) / [svg](activity/02_if_then_else.svg) | Activity flows, decisions, forks, loops, partitions, and swimlanes. | 2 PNG baselines; lane ownership cases deferred to #1113. |
 | [Activity Old](activity_old/) | 4 | [01_basic](activity_old/01_basic.puml) / [svg](activity_old/01_basic.svg) | Legacy activity syntax examples. | No PNG baseline yet. |
 | [Timing](timing/) | 10 | [04_binary](timing/04_binary.puml) / [svg](timing/04_binary.svg) | Concise, robust, binary, clock, and manual-axis timing diagrams. | 2 PNG baselines; richer message-arrow baseline tracked by #434. |
 | [Gantt](gantt/) | 10 | [01_basic](gantt/01_basic.puml) / [svg](gantt/01_basic.svg) | Tasks, constraints, lags, holidays, milestones, and critical path. | 1 PNG baseline. |
@@ -74,7 +73,6 @@ examples are executable visual gates.
 | [Sprites](sprites/) | 6 | [02_openiconic](sprites/02_openiconic.puml) / [svg](sprites/02_openiconic.svg) | Built-in sprite and icon rendering. | No PNG baseline yet. |
 | [Preprocessor](preprocessor/) | 6 | [01_define](preprocessor/01_define.puml) / [svg](preprocessor/01_define.svg) | Defines, conditionals, loops, functions, procedures, and variables. | No PNG baseline yet. |
 | [Stdlib](stdlib/) | 1 | [01_inventory](stdlib/01_inventory.puml) / [svg](stdlib/01_inventory.svg) | Bundled stdlib inventory and include discovery. | No PNG baseline yet. |
-| Top-level sequence examples | 6 | [basic_hello](basic_hello.puml) / [svg](basic_hello.svg) | Introductory sequence examples and supported primitive showcases. | No PNG baseline yet. |
 
 ## Visual Coverage Notes
 

@@ -287,7 +287,7 @@ fn style_plantuml_matches_exact_palettes_and_preserves_layout_on_corpus_fixtures
             &["#000000", "#181818", "#e2e2f0"],
         ),
         (
-            "docs/examples/basic_hello.puml",
+            "docs/examples/sequence/00_basic_hello.puml",
             &["#000000", "#181818", "#e2e2f0"],
         ),
         (

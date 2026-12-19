@@ -78,7 +78,18 @@ fn activity_partition_example_keeps_start_below_lane_header() {
 
 #[test]
 fn activity_new_partition_blocks_render_as_vertical_groups_not_swimlanes() {
-    let src = include_str!("../docs/examples/activity_new/06_partition.puml");
+    let src = r#"@startuml
+start
+partition Backend {
+  :fetch data;
+  :process;
+}
+partition Frontend {
+  :render;
+}
+stop
+@enduml
+"#;
     let svg =
         puml::render_source_to_svg(src).expect("activity-new partition example should render");
     let doc = SvgDoc::parse(&svg);

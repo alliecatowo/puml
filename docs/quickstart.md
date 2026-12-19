@@ -45,9 +45,11 @@ By default, `puml` writes `hello.svg` next to `hello.puml`. SVG is the best defa
 documentation because it is vector, deterministic, easy to diff, and renders inline in
 most Markdown and static-site workflows.
 
-To choose the output path:
+To choose the output path, create the destination directory first (`puml` does not
+create missing parent directories):
 
 ```bash
+mkdir -p diagrams
 puml hello.puml -o diagrams/login.svg
 ```
 

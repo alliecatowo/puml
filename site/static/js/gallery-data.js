@@ -6,7 +6,7 @@ export const FEATURED_IDS = [
   'sequence/01_basic',
   'class/01_basic',
   'state/01_basic',
-  'activity_new/01_basic',
+  'activity/01_simple_flow',
   'usecase/01_basic',
   'component/01_basic',
   'mindmap/01_basic',
@@ -42,7 +42,6 @@ export const QUICK_FAMILY_IDS = [
 
 export const FAMILY_META = {
   activity: { label: 'Activity', group: 'Behavior & Flow', aliases: ['flowchart', 'workflow'] },
-  activity_new: { label: 'Activity (New)', group: 'Behavior & Flow', aliases: ['new syntax', 'activity new'] },
   activity_old: { label: 'Activity (Legacy)', group: 'Behavior & Flow', aliases: ['legacy', 'activity old'] },
   archimate: { label: 'ArchiMate', group: 'Architecture & Cloud', aliases: ['enterprise', 'architecture'] },
   board: { label: 'Board', group: 'Planning & Trees', aliases: ['kanban', 'columns'] },

@@ -466,7 +466,7 @@
       "family": "activity",
       "construct": "if, then, else, and endif activity branches",
       "expected_status": "supported",
-      "fixtures": ["docs/examples/activity/02_if_then_else.puml", "docs/examples/activity_new/02_if_else.puml"],
+      "fixtures": ["docs/examples/activity/02_if_then_else.puml"],
       "issues": ["#1241", "#88"],
       "oracle_status": "eligible",
       "visual_gate": "semantic-svg-and-png-baseline"
@@ -476,7 +476,7 @@
       "family": "activity",
       "construct": "swimlanes, partitions, and lane ownership",
       "expected_status": "known_visual_risk",
-      "fixtures": ["docs/examples/activity/16_nested_swimlanes_parallel_forks.puml", "docs/examples/activity_new/08_notes_split_partitions.puml"],
+      "fixtures": ["docs/examples/activity/16_nested_swimlanes_parallel_forks.puml", "docs/examples/activity/20_notes_split_partitions.puml"],
       "issues": ["#1241", "#594", "#449"],
       "oracle_status": "eligible",
       "visual_gate": "known-debt"
@@ -486,11 +486,11 @@
       "family": "activity",
       "construct": "forks, split branches, detach, kill, and terminal branch handling",
       "expected_status": "partial",
-      "fixtures": ["docs/examples/activity_new/07_ch06_parity.puml", "docs/examples/activity/04_fork_join.puml"],
+      "fixtures": ["docs/examples/activity/19_ch06_parity.puml", "docs/examples/activity/04_fork_join.puml"],
       "issues": ["#1241", "#594"],
       "oracle_status": "promoted-report",
       "upstream_compatibility": "expected-match",
-      "render_command": "./target/release/puml --format png docs/examples/activity_new/07_ch06_parity.puml -o /tmp/puml-feature-activity-ch06.png",
+      "render_command": "./target/release/puml --format png docs/examples/activity/19_ch06_parity.puml -o /tmp/puml-feature-activity-ch06.png",
       "visual_gate": "semantic-svg"
     },
     {

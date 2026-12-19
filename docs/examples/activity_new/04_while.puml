@@ -1,8 +1,0 @@
-@startuml
-' New-style activity while.
-start
-while (has items?) is (yes)
-  :process item;
-endwhile (no)
-stop
-@enduml

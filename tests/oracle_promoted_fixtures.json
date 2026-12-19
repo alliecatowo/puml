@@ -88,7 +88,7 @@
       "reason": "state chapter parity fixture covers nested state and transition-label output"
     },
     {
-      "path": "docs/examples/activity_new/07_ch06_parity.puml",
+      "path": "docs/examples/activity/19_ch06_parity.puml",
       "family": "activity",
       "gate": "report",
       "allowed_categories": ["match"],
@@ -271,7 +271,7 @@
       "reason": "skinparam compatibility should appear in the same matrix as renderer visual gates"
     },
     {
-      "path": "docs/examples/basic_hello.puml",
+      "path": "docs/examples/sequence/00_basic_hello.puml",
       "family": "cli",
       "gate": "report",
       "allowed_categories": ["match"],

@@ -67,7 +67,6 @@ test('all families have formatted human-readable labels and belong to a group', 
   assert.equal(formatFamilyLabel('cloud-aws'), 'AWS');
   assert.equal(formatFamilyLabel('cloud-k8s'), 'Kubernetes');
   assert.equal(formatFamilyLabel('chen'), 'Chen ER');
-  assert.equal(formatFamilyLabel('activity_new'), 'Activity (New)');
   assert.equal(formatFamilyLabel('custom_new_family'), 'Custom New Family');
 
   const groupedCount = enriched.familyGroups.reduce((acc, g) => acc + g.families.length, 0);

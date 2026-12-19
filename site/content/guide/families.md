@@ -17,7 +17,7 @@ weight = 80
 | Component    | Implemented baseline                              | `component/` |
 | Deployment   | Implemented baseline                              | `deployment/` |
 | State        | Implemented baseline                              | `state/` |
-| Activity     | Modern syntax implemented; legacy partial         | `activity_new/`, `activity_old/` |
+| Activity     | Modern syntax implemented; legacy partial         | `activity/`, `activity_old/`     |
 | Timing       | Implemented baseline                              | `timing/` |
 
 ## Non-UML families

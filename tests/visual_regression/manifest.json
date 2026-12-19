@@ -729,7 +729,7 @@
       "png_baseline_deferred_reason": "activity layout/routing change; re-bless on Linux"
     },
     {
-      "path": "docs/examples/activity_new/08_notes_split_partitions.puml",
+      "path": "docs/examples/activity/20_notes_split_partitions.puml",
       "family": "activity",
       "expected_text": [
         "Planner",

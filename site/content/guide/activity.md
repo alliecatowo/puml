@@ -4,7 +4,7 @@ description = "Modern beta-style activity diagrams with if/while/repeat/fork."
 weight = 60
 +++
 
-`puml` supports both the modern beta activity syntax (recommended) and the legacy `(*)` syntax. The two corpora live side-by-side in [`docs/examples/activity_new/`](https://github.com/alliecatowo/puml/tree/main/docs/examples/activity_new) and [`docs/examples/activity_old/`](https://github.com/alliecatowo/puml/tree/main/docs/examples/activity_old).
+`puml` supports both the modern beta activity syntax (recommended) and the legacy `(*)` syntax. The two corpora live side-by-side in [`docs/examples/activity/`](https://github.com/alliecatowo/puml/tree/main/docs/examples/activity) and [`docs/examples/activity_old/`](https://github.com/alliecatowo/puml/tree/main/docs/examples/activity_old).
 
 ## Modern syntax
 

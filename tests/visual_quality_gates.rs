@@ -50,7 +50,7 @@ const PROMOTED_FIXTURES: &[PromotedFixture] = &[
         &[ISSUE_VISUAL_GATES, ISSUE_COMPACTNESS],
     ),
     fixture(
-        "docs/examples/activity_new/08_notes_split_partitions.puml",
+        "docs/examples/activity/20_notes_split_partitions.puml",
         &[ISSUE_VISUAL_GATES],
     ),
     fixture(

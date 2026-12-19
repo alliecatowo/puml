@@ -4,8 +4,8 @@ Canonical sequence examples with committed source and rendered SVG artifacts.
 
 ## Basic Hello
 
-Source: [basic_hello.puml](../basic_hello.puml)
-Rendered: [basic_hello.svg](../basic_hello.svg)
+Source: [00_basic_hello.puml](./00_basic_hello.puml)
+Rendered: [00_basic_hello.svg](./00_basic_hello.svg)
 
 ```puml
 @startuml
@@ -13,12 +13,12 @@ Alice -> Bob: hello
 @enduml
 ```
 
-![Basic Hello](../basic_hello.svg)
+![Basic Hello](./00_basic_hello.svg)
 
 ## Groups Notes
 
-Source: [groups_notes.puml](../groups_notes.puml)
-Rendered: [groups_notes.svg](../groups_notes.svg)
+Source: [groups_notes_demo.puml](./groups_notes_demo.puml)
+Rendered: [groups_notes_demo.svg](./groups_notes_demo.svg)
 
 ```puml
 @startuml
@@ -38,12 +38,12 @@ end
 @enduml
 ```
 
-![Groups Notes](../groups_notes.svg)
+![Groups Notes](./groups_notes_demo.svg)
 
 ## Lifecycle Autonumber
 
-Source: [lifecycle_autonumber.puml](../lifecycle_autonumber.puml)
-Rendered: [lifecycle_autonumber.svg](../lifecycle_autonumber.svg)
+Source: [lifecycle_autonumber.puml](./lifecycle_autonumber.puml)
+Rendered: [lifecycle_autonumber.svg](./lifecycle_autonumber.svg)
 
 ```puml
 @startuml
@@ -55,7 +55,7 @@ deactivate API
 @enduml
 ```
 
-![Lifecycle Autonumber](../lifecycle_autonumber.svg)
+![Lifecycle Autonumber](./lifecycle_autonumber.svg)
 
 ## Sequence Parity Slice
 
