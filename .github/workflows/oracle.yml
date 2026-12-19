@@ -43,13 +43,14 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: write
-  pages: write
 
 jobs:
   oracle:
     name: differential-svg-oracle
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # PR summary comment
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always

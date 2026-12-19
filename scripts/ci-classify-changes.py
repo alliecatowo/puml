@@ -14,6 +14,7 @@ DOCS_SITE_FILES = {
 }
 
 SITE_SMOKE_FILES = {
+    ".github/actions/install-zola/action.yml",
     "scripts/build-site.mjs",
     "scripts/mirror-specs.mjs",
     "scripts/site-smoke.sh",
