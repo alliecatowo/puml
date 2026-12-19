@@ -16,7 +16,7 @@ const Mocha = require('mocha');
 const glob = require('glob');
 
 function run() {
-  const mocha = new Mocha({ ui: 'bdd', color: true, timeout: 15000 });
+  const mocha = new Mocha({ ui: 'tdd', color: true, timeout: 15000 });
 
   const testsRoot = __dirname;
   const files = glob.sync('**/*.test.js', { cwd: testsRoot });
