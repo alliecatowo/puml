@@ -54,26 +54,26 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          rules="$(gh api "repos/${GH_REPO}/rules/branches/${BASE_REF}")"
+          rules="$(gh api --paginate "repos/${GH_REPO}/rules/branches/${BASE_REF}")"
           review_rules="$(jq -r '.[] | select(.type == "pull_request"
             and .parameters.required_approving_review_count >= 1
             and .parameters.dismiss_stale_reviews_on_push) | .ruleset_id' <<<"$rules")"
           check_rules="$(jq -r '.[] | select(.type == "required_status_checks"
             and (.parameters.required_status_checks | length) >= 1) | .ruleset_id' <<<"$rules")"
           if [[ -z "$review_rules" || -z "$check_rules" ]]; then
-            echo "::warning::Auto-merge not enabled: ${BASE_REF} must require a status check and an approval that new pushes dismiss."
-            exit 0
+            echo "::error::Auto-merge not enabled: ${BASE_REF} must require a status check and an approval that new pushes dismiss."
+            exit 1
           fi
           for id in $(printf '%s\n' "$review_rules" "$check_rules" | sort -u); do
             bypass="$(gh api "repos/${GH_REPO}/rulesets/${id}" --jq '.current_user_can_bypass // "unknown"')"
             if [[ "$bypass" != "never" ]]; then
-              echo "::warning::Auto-merge not enabled: this token's bypass for ruleset ${id} is '${bypass}', not 'never'."
-              exit 0
+              echo "::error::Auto-merge not enabled: this token's bypass for ruleset ${id} is '${bypass}', not 'never'."
+              exit 1
             fi
           done
           # Unlike `gh pr merge --auto`, this mutation cannot merge immediately,
           # and it refuses a PR whose head has moved.
-          gh api graphql -F id="$PR_ID" -F oid="$HEAD_SHA" -f query='
+          gh api graphql -f id="$PR_ID" -f oid="$HEAD_SHA" -f query='
             mutation($id: ID!, $oid: GitObjectID!) {
               enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $oid, mergeMethod: SQUASH}) {
                 clientMutationId
