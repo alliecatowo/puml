@@ -93,27 +93,6 @@ impl SequenceNormalizeState {
                 value,
                 crate::theme::StyleSource::SkinParam,
             ),
-            StatementKind::StyleParam {
-                selector,
-                property,
-                key,
-                value,
-            } => {
-                if let Some(key) = key {
-                    self.handle_skinparam_with_source(
-                        stmt.span,
-                        key,
-                        value,
-                        crate::theme::StyleSource::StyleBlock,
-                    );
-                } else {
-                    self.warnings.push(common::unsupported_style_warning(
-                        selector.as_deref(),
-                        &property,
-                        stmt.span,
-                    ));
-                }
-            }
             StatementKind::Theme(name) => {
                 self.handle_theme(stmt.span, name)?;
                 self.style.mark_theme_preset();
@@ -156,8 +135,7 @@ impl SequenceNormalizeState {
             | StatementKind::Undef(_)
             | StatementKind::RawBlockContent(_) => {}
             // Phase C (#1404): push typed `<style>` block rules into the sequence
-            // style builder.  The compat shim still emits legacy StyleParam triples
-            // for backward compat with families not yet on the new resolver.
+            // style builder.  Phase E (#1417): diagnostic emission via push_with_warnings.
             StatementKind::StyleBlock(block) => {
                 for rule in block.rules {
                     if rule.scheme == crate::ast::style::StyleScheme::Regular {
@@ -165,7 +143,7 @@ impl SequenceNormalizeState {
                             .style
                             .style_builder
                             .get_or_insert_with(|| Box::new(crate::theme::StyleBuilder::new()));
-                        builder.push(rule);
+                        builder.push_with_warnings(rule, &mut self.warnings);
                     }
                 }
             }
@@ -231,6 +209,13 @@ impl SequenceNormalizeState {
             self.style
                 .sources
                 .mark_monochrome(crate::theme::StyleSource::SkinParam);
+        }
+        // Phase E (#1417): apply StyleBuilder rules to flat SequenceStyle fields.
+        // The compat shim previously translated e.g. `sequenceDiagram { ArrowColor red }`
+        // into `SequenceArrowColor` skinparam triples.  Now we bridge via StyleBuilder.
+        if let Some(builder) = self.style.style_builder.take() {
+            apply_style_builder_to_sequence(&mut self.style, &builder);
+            self.style.style_builder = Some(builder);
         }
 
         Ok(SequenceDocument {
@@ -303,6 +288,63 @@ fn record_sequence_style_source(
         V::ReferenceBorderColor(_) => sources.reference_border_color = source,
         V::GroupHeaderFontColor(_) => sources.group_header_font_color = source,
         _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// StyleBlock → SequenceStyle bridge (Phase E, #1417)
+// ---------------------------------------------------------------------------
+
+/// Query `builder` for `<style>` rules targeting sequence diagram elements
+/// and apply the resulting colours to the flat `SequenceStyle` fields.
+///
+/// Replaces the `StyleParam` compat shim path removed in Phase E (#1417).
+fn apply_style_builder_to_sequence(
+    style: &mut crate::theme::SequenceStyle,
+    builder: &crate::theme::StyleBuilder,
+) {
+    use crate::ast::style::{PName, SName};
+    use crate::theme::color::resolve_css3_color_or_original;
+    use crate::theme::style_builder::StyleQuery;
+    use crate::theme::StyleSource;
+
+    // Resolve and CSS3-normalise a colour property from the builder.
+    let color = |query: &StyleQuery, pname: PName| -> Option<String> {
+        let raw = builder.resolve(query).color(pname)?.to_string();
+        resolve_css3_color_or_original(&raw)
+    };
+
+    // sequenceDiagram { ArrowColor / LineColor } — diagram-level arrow colour.
+    let diagram_q = StyleQuery::tags([SName::SequenceDiagram]);
+    if let Some(c) = color(&diagram_q, PName::LineColor) {
+        style.arrow_color = c;
+        style.sources.arrow_color = StyleSource::StyleBlock;
+    }
+
+    // sequenceDiagram { participant { BackgroundColor / BorderColor / FontColor } }
+    let part_q = StyleQuery::tags([SName::SequenceDiagram, SName::Participant]);
+    if let Some(c) = color(&part_q, PName::BackgroundColor) {
+        style.participant_background_color = c;
+        style.sources.participant_background_color = StyleSource::StyleBlock;
+    }
+    if let Some(c) = color(&part_q, PName::LineColor) {
+        style.participant_border_color = c;
+        style.sources.participant_border_color = StyleSource::StyleBlock;
+    }
+    if let Some(c) = color(&part_q, PName::FontColor) {
+        style.participant_font_color = Some(c);
+        style.sources.participant_font_color = StyleSource::StyleBlock;
+    }
+
+    // sequenceDiagram { note { BackgroundColor / BorderColor } }
+    let note_q = StyleQuery::tags([SName::SequenceDiagram, SName::Note]);
+    if let Some(c) = color(&note_q, PName::BackgroundColor) {
+        style.note_background_color = c;
+        style.sources.note_background_color = StyleSource::StyleBlock;
+    }
+    if let Some(c) = color(&note_q, PName::LineColor) {
+        style.note_border_color = c;
+        style.sources.note_border_color = StyleSource::StyleBlock;
     }
 }
 

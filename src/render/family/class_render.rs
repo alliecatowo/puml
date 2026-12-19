@@ -25,10 +25,11 @@ use super::class_relation_labels::{
 use super::class_relations::{render_class_relations, ClassRelationCtx};
 use super::class_types::ClassNodeGeometry;
 use super::group_frames::{
-    class_group_frame_rect, collect_render_group_frames, render_class_group_frames,
+    collect_render_group_frames, compute_group_frame_rects, render_class_group_frames,
     CLASS_GROUP_LABEL_GAP, CLASS_GROUP_TAB_HEIGHT,
 };
 use super::projections::render_family_projection_boxes;
+use super::usecase::{run_usecase_layout, usecase_node_dimensions};
 
 pub fn render_family_stub_svg(document: &FamilyDocument) -> String {
     render_family_stub_artifact(document).svg
@@ -315,18 +316,48 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         .collect();
 
     // ── Hierarchical layout + node_boxes population ─────────────────────────────
-    let (gl_result_class, node_boxes) = class_run_layout(
-        document,
-        &node_sizes,
-        col_count,
-        col_gap,
-        row_gap,
-        margin_x,
-        margin_top,
-        title_block_height,
-        group_top_reserve,
-        header_height,
-    );
+    let (gl_result_class, node_boxes, usecase_fan_connectors, usecase_label_overrides) =
+        if is_usecase {
+            let hide_stereo = document.hide_options.contains("stereotype");
+            let uc_dims: Vec<(String, i32, i32)> = document
+                .nodes
+                .iter()
+                .map(|node| {
+                    let key = node.alias.clone().unwrap_or_else(|| node.name.clone());
+                    let (w, h) =
+                        usecase_node_dimensions(node, class_style.actor_style, hide_stereo);
+                    (key, w, h)
+                })
+                .collect();
+            let uc_res = run_usecase_layout(
+                document,
+                &uc_dims,
+                margin_x,
+                margin_top,
+                title_block_height,
+                header_height,
+            );
+            (
+                uc_res.gl_result,
+                uc_res.node_boxes,
+                uc_res.fan_connectors,
+                uc_res.label_overrides,
+            )
+        } else {
+            let (gl, boxes) = class_run_layout(
+                document,
+                &node_sizes,
+                col_count,
+                col_gap,
+                row_gap,
+                margin_x,
+                margin_top,
+                title_block_height,
+                group_top_reserve,
+                header_height,
+            );
+            (gl, boxes, Vec::new(), std::collections::BTreeMap::new())
+        };
     // ── Canvas dimensions from layout result ──────────────────────────────────
     let canvas = class_compute_canvas(
         &node_boxes,
@@ -502,11 +533,18 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     // ── Label de-collision pre-pass ───────────────────────────────────────────
     // Delegate to helper: fans labels that cluster on the same target node or
     // share the same horizontal y-band so they don't overlap (#706, #749).
-    let label_override = class_build_label_overrides(
-        &document.relations,
-        &node_boxes,
-        &gl_result_class.edge_paths,
-    );
+    // Usecase diagrams already route edges along disjoint tracks/segments, so
+    // skip source/target inward compression and anchor labels directly on their
+    // own routed segment midpoints.
+    let label_override = if is_usecase {
+        usecase_label_overrides
+    } else {
+        class_build_label_overrides(
+            &document.relations,
+            &node_boxes,
+            &gl_result_class.edge_paths,
+        )
+    };
 
     // Build lateral-offset map for parallel edges and render all relations.
     // Delegate to helper to keep this orchestrator function concise.
@@ -534,88 +572,30 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         }
     }
 
-    // #1427: For usecase diagrams, fan edges from the same actor source
-    // horizontally so that actor→usecase edges don't share a single vertical
-    // stem.  Edges from an Actor/BusinessActor node to UseCase/BusinessUseCase
-    // targets are grouped by source actor name and assigned lateral (x) offsets
-    // spaced 20px apart, centred at zero.  The parallel_offset pass above only
-    // separates same from/to pairs; this pass separates same-source fans.
-    //
-    // Only Actor→UseCase edges are fanned (not actor-to-actor generalizations)
-    // so that the hollow-triangle generalization arrows are not disturbed.
+    // For usecase diagrams, paint group frames first so tinted boundary fills
+    // stay strictly behind edges, edge labels, and nodes.
     if is_usecase {
-        // Build actor name lookup (alias or bare name, whichever is used in
-        // relations).
-        let actor_name_set: std::collections::BTreeSet<String> = document
-            .nodes
-            .iter()
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    FamilyNodeKind::Actor | FamilyNodeKind::BusinessActor
-                )
-            })
-            .flat_map(|n| {
-                let key = n.alias.clone().unwrap_or_else(|| n.name.clone());
-                if let Some(alias) = &n.alias {
-                    vec![alias.clone(), n.name.clone(), key]
-                } else {
-                    vec![n.name.clone(), key]
-                }
-            })
-            .collect();
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes, true);
+    }
 
-        // Build usecase target name lookup to exclude actor-to-actor edges.
-        // Use cases inside group scopes are stored with scoped names like
-        // "E-Commerce Platform::UC1"; also add the bare unscoped tail so that
-        // relations using `U --> UC1` still match.
-        let usecase_name_set: std::collections::BTreeSet<String> = document
-            .nodes
-            .iter()
-            .filter(|n| {
-                matches!(
-                    n.kind,
-                    FamilyNodeKind::UseCase | FamilyNodeKind::BusinessUseCase
-                )
-            })
-            .flat_map(|n| {
-                let key = n.alias.clone().unwrap_or_else(|| n.name.clone());
-                let bare = key.rsplit("::").next().unwrap_or(&key).to_string();
-                if let Some(alias) = &n.alias {
-                    vec![alias.clone(), n.name.clone(), key, bare]
-                } else {
-                    let name_bare = n.name.rsplit("::").next().unwrap_or(&n.name).to_string();
-                    vec![n.name.clone(), key, bare, name_bare]
-                }
-            })
-            .collect();
-
-        // Group actor→usecase edges by source actor name (normalised).
-        let mut actor_fan_groups: std::collections::BTreeMap<String, Vec<usize>> =
-            std::collections::BTreeMap::new();
-        for (i, rel) in document.relations.iter().enumerate() {
-            let (fn_, tn_, _) = normalize_relation_endpoints(&rel.from, &rel.to, &rel.arrow);
-            if actor_name_set.contains(&fn_) && usecase_name_set.contains(&tn_) {
-                actor_fan_groups.entry(fn_).or_default().push(i);
-            }
-        }
-        // Assign x-offsets; skip groups of one (no tangle possible).
-        // #1445/#1446: use a wider per-edge gap for actor fans so that
-        // edges from a parent actor spread past child actor figures (~50 px)
-        // that sit on the same vertical axis between the actor and the boundary.
-        // Scale the gap with the fan size: 40 px for ≤4 edges, 32 px for 5+.
-        for group in actor_fan_groups.values() {
-            if group.len() < 2 {
-                continue;
-            }
-            let n = group.len() as i32;
-            let actor_fan_gap = if n <= 4 { 40i32 } else { 32 };
-            for (slot, &idx) in group.iter().enumerate() {
-                let lane = slot as i32 - n / 2;
-                // Do not override offsets already assigned by the
-                // parallel-pair pass (e.g. bidirectional edges).
-                parallel_offset.entry(idx).or_insert(lane * actor_fan_gap);
-            }
+    // Usecase actor fan-out is handled directly by `usecase::run_usecase_layout`,
+    // which emits fanned polyline endpoints plus clean orthogonal fan manifolds.
+    for fc in &usecase_fan_connectors {
+        out.push_str(&format!(
+            "<line class=\"uml-actor-fan-connector\" x1=\"{cx}\" y1=\"{sy}\" x2=\"{cx}\" y2=\"{by}\" stroke=\"{stroke}\" stroke-width=\"2\"/>",
+            cx = fc.actor_cx,
+            sy = fc.stem_top_y,
+            by = fc.bar_y,
+            stroke = arrow_stroke,
+        ));
+        if fc.min_x < fc.max_x {
+            out.push_str(&format!(
+                "<line class=\"uml-actor-fan-connector\" x1=\"{x1}\" y1=\"{by}\" x2=\"{x2}\" y2=\"{by}\" stroke=\"{stroke}\" stroke-width=\"2\"/>",
+                x1 = fc.min_x,
+                x2 = fc.max_x,
+                by = fc.bar_y,
+                stroke = arrow_stroke,
+            ));
         }
     }
 
@@ -624,13 +604,18 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             .nodes
             .iter()
             .all(|node| matches!(node.kind, FamilyNodeKind::Object));
-    // #1292 / #1548: Compute group-frame rects for usecase diagrams (frame-edge
-    // snapping) and class diagrams (label/multiplicity clearance around package
-    // tabs and borders).
-    let group_frame_rects: Vec<_> = if is_usecase || is_class_diagram {
+    // #1292: Compute group-frame rects for usecase diagrams so label placement
+    // avoids frame header bands.
+    let group_frame_rects: Vec<_> = if is_usecase {
+        compute_group_frame_rects(&group_frames, max_group_depth, &node_boxes, true)
+            .into_values()
+            .collect()
+    } else if is_class_diagram {
         group_frames
             .iter()
-            .filter_map(|gf| class_group_frame_rect(gf, max_group_depth, &node_boxes))
+            .filter_map(|gf| {
+                super::group_frames::class_group_frame_rect(gf, max_group_depth, &node_boxes)
+            })
             .collect()
     } else {
         Vec::new()
@@ -640,7 +625,7 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
     // no opaque tab can ever occlude a relation. Keep non-class paint order
     // unchanged so usecase/object/etc. stay invariant.
     if is_class_diagram {
-        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes);
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes, false);
     }
     render_class_relations(
         &mut out,
@@ -668,10 +653,10 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
         },
     );
 
-    if !is_class_diagram {
-        // Render group frames (together/package/namespace) BEFORE nodes so node
-        // rectangles visually sit on top of the frame borders.
-        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes);
+    // Render group frames (together/package/namespace) BEFORE nodes so node
+    // rectangles visually sit on top of the frame borders.
+    if !is_usecase && !is_class_diagram {
+        render_class_group_frames(&mut out, &group_frames, max_group_depth, &node_boxes, false);
     }
 
     // Render nodes

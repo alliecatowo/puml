@@ -436,7 +436,8 @@ Alice -> Bob: ping
         hex_set(&["#000000", "#181818", "#e2e2f0", "#ffffff"])
     );
 
-    // 5. Lifecycle markers (create/destroy) use #181818 strokes with no green/red PUML tints.
+    // 5. Lifecycle markers: create uses the participant paint, destroy uses PlantUML's
+    // #a80036 cross, and no PUML green/red tints remain.
     let life_path = repo_path("docs/examples/sequence/12_create_destroy.puml");
     let life_puml = run_cli_file(&life_path, &["--style", "puml"]);
     let life_plantuml = run_cli_file(&life_path, &["--style", "plantuml"]);
@@ -446,7 +447,7 @@ Alice -> Bob: ping
     );
     assert_eq!(
         extract_hex_colors(&life_plantuml),
-        hex_set(&["#000000", "#181818", "#e2e2f0"])
+        hex_set(&["#000000", "#181818", "#a80036", "#e2e2f0"])
     );
 
     // 6. Dividers, delays, and separators use #181818 strokes and #000000 text.

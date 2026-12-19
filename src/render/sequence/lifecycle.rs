@@ -25,7 +25,9 @@ pub(super) fn render_lifecycle_markers(out: &mut String, scene: &Scene) {
             }
             LifecycleMarkerKind::Destroy => {
                 let stroke = if plantuml {
-                    scene.style.arrow_color.as_str()
+                    // PlantUML draws the destroy cross in its own dark red,
+                    // independent of `ArrowColor`.
+                    "#a80036"
                 } else {
                     "#b91c1c"
                 };
