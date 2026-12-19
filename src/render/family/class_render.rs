@@ -646,6 +646,7 @@ pub fn render_class_artifact(document: &FamilyDocument) -> RenderArtifact {
             svg_width,
             svg_height,
             is_class_diagram,
+            is_c4_diagram: super::class_layout::is_c4_diagram(document),
             is_object_diagram,
             edge_routing: document.edge_routing,
             is_usecase_layout: is_usecase,

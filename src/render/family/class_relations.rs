@@ -47,6 +47,9 @@ pub(super) struct ClassRelationCtx<'a> {
     /// routed vertical-port preservation so cross-rank channel routes are not
     /// collapsed into diagonal back-into-box stubs (#1548).
     pub(super) is_class_diagram: bool,
+    /// True for C4 diagrams. They keep routed top/bottom ports like class
+    /// diagrams, so routes are not dragged back through node bodies (#1497).
+    pub(super) is_c4_diagram: bool,
     /// True when every node is an `Object` (object diagram).  In object diagrams
     /// relation labels are expected to stay near the edge midpoint (centred on
     /// the vertical line), so the box-clearance x-nudge is suppressed.
@@ -735,7 +738,7 @@ pub(super) fn render_class_relations(out: &mut String, ctx: &ClassRelationCtx<'_
         // `pick_port` replace them with horizontal side ports (mirrors #1327
         // in box_grid_edges.rs and fixes #1548 diagonal stub corruption).
         let vertically_separated = from.y + from.h <= to.y || to.y + to.h <= from.y;
-        let preserved_vertical_ports = if ctx.is_class_diagram
+        let preserved_vertical_ports = if (ctx.is_class_diagram || ctx.is_c4_diagram)
             && vertically_separated
             && !from_anchor.is_row_port
             && !to_anchor.is_row_port

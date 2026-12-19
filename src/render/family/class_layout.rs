@@ -141,14 +141,7 @@ pub(super) fn class_run_layout(
     // container/system grid mirrors PlantUML's compact C4 layout. Without this
     // C4 fixtures inherit the loose object-default `row_gap + max_node_h`
     // (~150px) instead of the tight ~20px PlantUML uses.
-    let is_c4_diagram = !document.nodes.is_empty()
-        && document
-            .nodes
-            .iter()
-            .filter(|n| super::c4_nodes::is_c4_kind(n.kind))
-            .count()
-            * 2
-            >= document.nodes.len();
+    let is_c4_diagram = is_c4_diagram(document);
     let has_labeled_relations = document.relations.iter().any(|r| {
         r.label.as_deref().is_some_and(|l| !l.trim().is_empty())
             || r.stereotype
@@ -447,4 +440,16 @@ pub(super) fn is_real_usecase_layout(document: &FamilyDocument) -> bool {
                 | FamilyNodeKind::Note
         )
     })
+}
+
+/// True when at least half of the nodes are C4 elements.
+pub(super) fn is_c4_diagram(document: &FamilyDocument) -> bool {
+    !document.nodes.is_empty()
+        && document
+            .nodes
+            .iter()
+            .filter(|n| super::c4_nodes::is_c4_kind(n.kind))
+            .count()
+            * 2
+            >= document.nodes.len()
 }
