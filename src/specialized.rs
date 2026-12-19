@@ -218,9 +218,10 @@ fn matches_marker(line: &str, marker: &str) -> bool {
 
 fn find_block_marker_kind(line: &str, prefix: &str) -> Option<&'static str> {
     let rest_after_prefix = strip_ascii_prefix(line, prefix)?;
-    BLOCK_MARKER_KINDS.iter().copied().find(|kind| {
-        strip_ascii_prefix(rest_after_prefix, kind).is_some_and(is_marker_boundary)
-    })
+    BLOCK_MARKER_KINDS
+        .iter()
+        .copied()
+        .find(|kind| strip_ascii_prefix(rest_after_prefix, kind).is_some_and(is_marker_boundary))
 }
 
 fn extract_single_specialized_block<'a>(
@@ -294,8 +295,7 @@ fn extract_single_specialized_block<'a>(
         Ok(Cow::Borrowed(&source[start_offset..block_end]))
     } else {
         let body_and_close = &source[first_body_offset..block_end];
-        let mut normalized =
-            String::with_capacity(clean_header.len() + 1 + body_and_close.len());
+        let mut normalized = String::with_capacity(clean_header.len() + 1 + body_and_close.len());
         normalized.push_str(clean_header);
         normalized.push('\n');
         normalized.push_str(body_and_close);
@@ -362,7 +362,10 @@ mod tests {
         ];
 
         for source in cases {
-            assert!(is_specialized_source(source), "expected specialized: {source:?}");
+            assert!(
+                is_specialized_source(source),
+                "expected specialized: {source:?}"
+            );
             let svg = try_render_specialized(source)
                 .expect("recognized specialized source")
                 .expect("valid specialized block renders");
@@ -436,14 +439,16 @@ mod tests {
     #[test]
     fn multiple_specialized_blocks_same_or_different_family_are_rejected() {
         let same_family = "@startmath\na + b\n@endmath\n@startmath\nc + d\n@endmath\n";
-        let diff_family = "@startregex\n[a-z]+\n@endregex\n@startditaa\n+---+\n| X |\n+---+\n@endditaa\n";
+        let diff_family =
+            "@startregex\n[a-z]+\n@endregex\n@startditaa\n+---+\n| X |\n+---+\n@endditaa\n";
 
         for source in [same_family, diff_family] {
             let err = try_render_specialized(source)
                 .expect("recognized opening tag")
                 .expect_err("multiple specialized blocks must fail");
             assert!(
-                err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+                err.message
+                    .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
                 "unexpected error: {}",
                 err.message
             );
@@ -457,7 +462,8 @@ mod tests {
             .expect("recognized opening tag")
             .expect_err("trailing unframed content must fail");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -471,7 +477,8 @@ mod tests {
             .expect("recognized opening tag")
             .expect_err("nested @startuml must fail");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -522,7 +529,8 @@ mod tests {
     }
 
     #[test]
-    fn leading_and_trailing_comments_including_block_comments_are_supported_without_swallowing_second_block() {
+    fn leading_and_trailing_comments_including_block_comments_are_supported_without_swallowing_second_block(
+    ) {
         let valid = "' header comment\n/' block\ncomment '/\n@startmath ' inline comment\nf(x) = x^2\n@endmath ' done\n/' trailing '/\n";
         assert!(is_specialized_source(valid));
         let svg = try_render_specialized(valid)
@@ -531,7 +539,8 @@ mod tests {
         assert!(svg.contains("<svg"));
         assert!(!svg.contains("inline comment"));
 
-        let api_svgs = render_source_to_svgs(valid).expect("api renders commented specialized block");
+        let api_svgs =
+            render_source_to_svgs(valid).expect("api renders commented specialized block");
         assert_eq!(api_svgs.len(), 1);
         assert!(!api_svgs[0].contains("inline comment"));
 
@@ -581,7 +590,8 @@ mod tests {
             let err = render_source_to_svgs(source)
                 .expect_err("api must reject second block after specialized family");
             assert!(
-                err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+                err.message
+                    .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
                 "unexpected error for {source:?}: {}",
                 err.message
             );
@@ -617,12 +627,14 @@ mod tests {
 
     #[test]
     fn same_line_trailing_block_or_content_after_end_marker_is_rejected() {
-        let same_line_uml = "@startmath\nf(x) = x^2\n@endmath @startuml\nAlice -> Bob : hi\n@enduml\n";
+        let same_line_uml =
+            "@startmath\nf(x) = x^2\n@endmath @startuml\nAlice -> Bob : hi\n@enduml\n";
         let err = try_render_specialized(same_line_uml)
             .expect("recognized opening tag")
             .expect_err("same-line @startuml after @endmath must fail");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -633,7 +645,8 @@ mod tests {
             .expect("recognized opening tag")
             .expect_err("same-line trailing content after @endmath must fail");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -658,7 +671,8 @@ mod tests {
             .expect("recognized opening tag")
             .expect_err("trailing @StartUml must fail");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -680,7 +694,8 @@ mod tests {
             .expect("recognized opening tag")
             .expect_err("trailing @startuml2 must fail as trailing content");
         assert!(
-            err.message.contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
+            err.message
+                .contains("E_SPECIALIZED_MULTI_BLOCK_UNSUPPORTED"),
             "unexpected error: {}",
             err.message
         );
@@ -688,7 +703,8 @@ mod tests {
     }
 
     #[test]
-    fn markers_embedded_mid_line_in_body_render_and_second_specialized_block_is_not_silently_dropped() {
+    fn markers_embedded_mid_line_in_body_render_and_second_specialized_block_is_not_silently_dropped(
+    ) {
         let ditaa_midline = "@startditaa\n+----------+\n| @endmath |\n+----------+\n@endditaa\n";
         let ditaa_svg = try_render_specialized(ditaa_midline)
             .expect("recognized ditaa")
@@ -701,7 +717,8 @@ mod tests {
             .expect("mid-line @startuml in ebnf body renders");
         assert!(ebnf_svg.contains("<svg"));
 
-        let uml_then_math = "@startuml\nAlice -> Bob : hi\n@enduml\n@startmath\nf(x) = x^2\n@endmath\n";
+        let uml_then_math =
+            "@startuml\nAlice -> Bob : hi\n@enduml\n@startmath\nf(x) = x^2\n@endmath\n";
         assert!(!is_specialized_source(uml_then_math));
         assert!(try_render_specialized(uml_then_math).is_none());
         let api_err = render_source_to_svgs(uml_then_math)
