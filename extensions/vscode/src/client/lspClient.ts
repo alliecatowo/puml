@@ -75,6 +75,7 @@ const RESTART_BACKOFF_BASE_MS = 1000;
 export class PumlLspClient {
   private client: LanguageClient | undefined;
   private restartAttempts = 0;
+  private disposerRegistered = false;
 
   isRunning(): boolean {
     return this.client !== undefined;
@@ -109,12 +110,12 @@ export class PumlLspClient {
     };
 
     this.client = new LanguageClient('puml-lsp', 'puml-lsp', serverOptions, clientOptions);
-    keepExtensionCommands(this.client, context);
 
     const trace = config.get<string>('lsp.trace', 'off');
     this.client.setTrace(trace === 'messages' ? Trace.Messages : trace === 'verbose' ? Trace.Verbose : Trace.Off);
 
     try {
+      keepExtensionCommands(this.client, context);
       await this.client.start();
       this.restartAttempts = 0;
       out.appendLine('[puml-lsp] started successfully');
@@ -125,11 +126,14 @@ export class PumlLspClient {
       throw err;
     }
 
-    context.subscriptions.push({
-      dispose: () => {
-        void this.stop();
-      },
-    });
+    if (!this.disposerRegistered) {
+      this.disposerRegistered = true;
+      context.subscriptions.push({
+        dispose: () => {
+          void this.stop();
+        },
+      });
+    }
   }
 
   async stop(): Promise<void> {
@@ -255,13 +259,18 @@ export class PumlLspClient {
  */
 function keepExtensionCommands(client: LanguageClient, context: vscode.ExtensionContext): void {
   const contributed = new Set<string>(
-    context.extension.packageJSON.contributes.commands.map((c: { command: string }) => c.command)
+    (context.extension.packageJSON.contributes?.commands ?? []).map(
+      (c: { command: string }) => c.command
+    )
   );
   const feature = client.getFeature(ExecuteCommandRequest.method);
+  if (!feature) {
+    return;
+  }
   const register = feature.register.bind(feature);
   feature.register = (data) => {
-    const commands = data.registerOptions.commands.filter((id) => !contributed.has(id));
-    register({ ...data, registerOptions: { ...data.registerOptions, commands } });
+    const commands = data.registerOptions?.commands?.filter((id) => !contributed.has(id));
+    register(commands ? { ...data, registerOptions: { ...data.registerOptions, commands } } : data);
   };
 }
 

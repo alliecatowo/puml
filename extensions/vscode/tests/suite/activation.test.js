@@ -34,7 +34,7 @@ const SERVER_COMMANDS = [
   'puml.languageService',
 ];
 
-async function waitForCommands(ids) {
+async function waitForCommands(ids, hint = '') {
   const deadline = Date.now() + TIMEOUT_MS;
   for (;;) {
     const registered = await vscode.commands.getCommands(true);
@@ -42,7 +42,7 @@ async function waitForCommands(ids) {
     if (missing.length === 0) {
       return;
     }
-    assert.ok(Date.now() < deadline, `Commands not registered: ${missing.join(', ')}`);
+    assert.ok(Date.now() < deadline, `Commands not registered: ${missing.join(', ')}. ${hint}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
@@ -171,9 +171,10 @@ suite('PUML Live Preview', () => {
 
   test('puml.lsp.restart can run repeatedly and keeps every command', async function () {
     this.timeout(TIMEOUT_MS * 4);
-    // Needs a puml-lsp binary (puml.lsp.path, bin/ or PATH).
+    // Fails rather than skips without a server, so broken registration cannot pass.
+    const hint = 'Is puml-lsp in puml.lsp.path, bin/ or PATH?';
     const contributed = manifest.contributes.commands.map((c) => c.command);
-    await waitForCommands([...contributed, ...SERVER_COMMANDS]);
+    await waitForCommands([...contributed, ...SERVER_COMMANDS], hint);
     for (let i = 0; i < 3; i++) {
       await vscode.commands.executeCommand('puml.lsp.restart');
       await waitForCommands([...contributed, ...SERVER_COMMANDS]);
@@ -181,17 +182,27 @@ suite('PUML Live Preview', () => {
 
     // puml.renderScene must still be the extension's editor command.
     await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
-    const opened = new Promise((resolve) => {
-      const sub = vscode.workspace.onDidOpenTextDocument((d) => {
+    let subscription;
+    let timer;
+    const opened = new Promise((resolve, reject) => {
+      subscription = vscode.workspace.onDidOpenTextDocument((d) => {
         if (d.languageId === 'json') {
-          sub.dispose();
           resolve(d);
         }
       });
+      timer = setTimeout(
+        () => reject(new Error('puml.renderScene opened no JSON document')),
+        TIMEOUT_MS
+      );
     });
-    await vscode.commands.executeCommand('puml.renderScene');
-    const scene = JSON.parse((await opened).getText());
-    assert.strictEqual(scene.schema, 'puml.renderScene');
+    try {
+      await vscode.commands.executeCommand('puml.renderScene');
+      const scene = JSON.parse((await opened).getText());
+      assert.strictEqual(scene.schema, 'puml.renderScene');
+    } finally {
+      clearTimeout(timer);
+      subscription.dispose();
+    }
   });
 
   test('puml.lsp.showOutput does not throw', async () => {
