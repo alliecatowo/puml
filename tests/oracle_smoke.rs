@@ -41,6 +41,7 @@ fn oracle_skip_sentinel() {
         .arg("--report-file")
         .arg(repo_path("target/oracle_skip_sentinel_report.json"))
         .env_remove("PUML_ORACLE_JAR")
+        .env_remove("PUML_ORACLE_REQUIRE_JAR")
         .output()
         .expect("failed to invoke oracle.sh");
 
@@ -89,6 +90,142 @@ fn oracle_skip_sentinel() {
         Some(false),
         "PUML_ORACLE_JAR-unset sentinel must not attempt java"
     );
+    assert_eq!(
+        v["status"].as_str(),
+        Some("skipped"),
+        "oracle skip sentinel must expose status=\"skipped\""
+    );
+    assert_eq!(
+        v["verified"].as_bool(),
+        Some(false),
+        "oracle skip sentinel must mark verified=false"
+    );
+    assert_eq!(
+        v["fixture_count"].as_u64(),
+        Some(0),
+        "oracle skip sentinel must record fixture_count=0"
+    );
+}
+
+#[test]
+fn oracle_explicit_require_jar_fails_without_verifying_empty_corpus() {
+    ensure_target_dir();
+    let report_file = repo_path("target/oracle_require_jar_untouched_report.json");
+    let github_output = repo_path("target/oracle_require_jar_github_output.txt");
+    let sentinel_bytes = "{\"sentinel\":\"must-not-be-clobbered\"}\n";
+    std::fs::write(&report_file, sentinel_bytes).expect("seed report should be writable");
+    let _ = std::fs::remove_file(&github_output);
+
+    let cases: &[(&str, &[&str], Option<&str>, Option<&str>)] = &[
+        (
+            "--require-jar with unset jar",
+            &["--require-jar"],
+            None,
+            None,
+        ),
+        (
+            "--require-jar with empty jar",
+            &["--require-jar"],
+            Some(""),
+            None,
+        ),
+        (
+            "PUML_ORACLE_REQUIRE_JAR=1 with unset jar",
+            &[],
+            None,
+            Some("1"),
+        ),
+    ];
+
+    for (label, extra_args, jar_env, require_env) in cases {
+        let mut cmd = Command::new("bash");
+        cmd.arg(oracle_script())
+            .args(*extra_args)
+            .arg("--report-file")
+            .arg(&report_file)
+            .env_remove("PUML_ORACLE_JAR")
+            .env_remove("PUML_ORACLE_REQUIRE_JAR");
+        if let Some(jar) = jar_env {
+            cmd.env("PUML_ORACLE_JAR", jar);
+        }
+        if let Some(req) = require_env {
+            cmd.env("PUML_ORACLE_REQUIRE_JAR", req);
+        }
+        let output = cmd.output().expect("failed to invoke oracle.sh");
+
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{label}: expected exit 4 (unavailable JAR), got {:?}",
+            output.status.code()
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{label}: expected empty stdout, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("PUML_ORACLE_JAR") && stderr.contains("--require-jar"),
+            "{label}: stderr should explain missing PUML_ORACLE_JAR for --require-jar, got: {stderr}"
+        );
+        let after = std::fs::read_to_string(&report_file)
+            .expect("existing report file must remain readable");
+        assert_eq!(
+            after, sentinel_bytes,
+            "{label}: --require-jar failure must not write or clobber --report-file"
+        );
+    }
+
+    let validate = Command::new("python3")
+        .args(["-E", "-B"])
+        .arg(repo_path("scripts/oracle_report_gate.py"))
+        .args([
+            "validate-ci",
+            "--repo-root",
+            env!("CARGO_MANIFEST_DIR"),
+            "--report",
+        ])
+        .arg(&report_file)
+        .arg("--manifest")
+        .arg(repo_path("tests/oracle_promoted_fixtures.json"))
+        .args([
+            "--jar-version",
+            "1.2026.3",
+            "--started-at",
+            "2026-01-01T00:00:00Z",
+            "--exit-code",
+            "4",
+            "--github-output",
+        ])
+        .arg(&github_output)
+        .output()
+        .expect("failed to invoke oracle_report_gate.py validate-ci");
+
+    assert_eq!(
+        validate.status.code(),
+        Some(4),
+        "validate-ci must reject exit 4 runner/JAR errors"
+    );
+    assert!(
+        !github_output.exists(),
+        "validate-ci must not publish report_valid outputs on exit 4"
+    );
+}
+
+#[test]
+fn full_oracle_report_contracts_without_java() {
+    let output = Command::new("python3")
+        .args(["-E", "-B"])
+        .arg(repo_path("tests/oracle_report_contracts.py"))
+        .output()
+        .expect("failed to run the oracle report contracts");
+    assert!(
+        output.status.success(),
+        "oracle report contracts failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -106,8 +243,11 @@ fn oracle_report_schema_is_stable() {
     let jar = match std::env::var("PUML_ORACLE_JAR") {
         Ok(v) if !v.is_empty() => v,
         _ => {
-            eprintln!("PUML_ORACLE_JAR not set; skipping oracle_report_schema_is_stable");
-            return;
+            panic!(
+                "oracle_report_schema_is_stable was explicitly requested (--ignored), \
+                 but PUML_ORACLE_JAR is unset or empty; set PUML_ORACLE_JAR=/path/to/plantuml.jar \
+                 to run Java parity verification"
+            );
         }
     };
 
@@ -116,6 +256,7 @@ fn oracle_report_schema_is_stable() {
 
     let output = Command::new("bash")
         .arg(oracle_script())
+        .arg("--require-jar")
         .arg("--corpus-dir")
         .arg(&fixtures_dir)
         .arg("--report-file")
@@ -124,13 +265,28 @@ fn oracle_report_schema_is_stable() {
         .output()
         .expect("failed to invoke oracle.sh with JAR");
 
-    // Exit 0 (≥80% match) or 1 (50-79%) are acceptable; exit 2 (<50%) is a
-    // hard failure but we still validate the JSON shape regardless.
+    // Exit 4 is an unavailable JAR/runner error (distinct from conformance outcomes 0..=3).
     let code = output.status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(
+        code, 4,
+        "oracle.sh failed with unavailable JAR/runner error (exit 4), not a conformance outcome; stderr: {stderr}"
+    );
+    assert!(
+        matches!(code, 0..=3),
+        "oracle.sh must exit 0, 1, 2, or 3 for a completed conformance run (got {code}); stderr: {stderr}"
+    );
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
         panic!("oracle.sh output must be valid JSON; err={e}; stdout={stdout}")
     });
+
+    assert_ne!(
+        v["skipped"].as_bool(),
+        Some(true),
+        "explicit JAR parity run must not emit a skip sentinel"
+    );
 
     // schema_version must be "1.0"
     assert_eq!(
@@ -152,7 +308,7 @@ fn oracle_report_schema_is_stable() {
         "report must have string 'jar_version'"
     );
 
-    // summary must contain all expected fields
+    // summary must contain all expected fields and cover a positive fixture corpus
     let summary = &v["summary"];
     for field in &[
         "total",
@@ -167,6 +323,16 @@ fn oracle_report_schema_is_stable() {
             "summary must have numeric '{field}'"
         );
     }
+    assert!(
+        summary["total"].as_u64().unwrap_or(0) > 0,
+        "explicit JAR parity run must verify a positive fixture corpus (summary.total > 0)"
+    );
+
+    // promoted_gate must be an object
+    assert!(
+        v["promoted_gate"].is_object(),
+        "report must have 'promoted_gate' object"
+    );
 
     // fixtures must be an array
     assert!(
@@ -208,7 +374,7 @@ fn oracle_report_schema_is_stable() {
         );
     }
 
-    // Soft-assert: exit code must be 0, 1, or 2
+    // Soft-assert: exit code must be 0, 1, 2, or 3
     assert!(
         matches!(code, 0..=3),
         "oracle.sh must exit 0, 1, 2, or 3 (got {code}); stderr: {}",
@@ -805,6 +971,7 @@ fn oracle_report_summary_publishes_top_drift_families() {
         serde_json::from_str(&summary_raw).expect("summary JSON should parse");
 
     assert_eq!(summary["schema_version"].as_str(), Some("1.0"));
+    assert_eq!(summary["verified"].as_bool(), Some(true));
     assert_eq!(
         summary["jar_version"].as_str(),
         Some("PlantUML version 1.2024.7")
@@ -840,6 +1007,119 @@ fn oracle_report_summary_publishes_top_drift_families() {
         pages_dir.join("oracle_report.json").exists(),
         "publisher should copy the raw report into the static artifact"
     );
+}
+
+#[test]
+fn oracle_report_summary_marks_skipped_and_empty_reports_unverified() {
+    ensure_target_dir();
+
+    // 1. Skipped sentinel report
+    let skipped_input = repo_path("target/oracle_report_summary_skipped.json");
+    let skipped_md = repo_path("target/oracle_report_summary_skipped.md");
+    let skipped_summary_json = repo_path("target/oracle_report_summary_skipped.summary.json");
+    let skipped_report = serde_json::json!({
+        "schema_version": "1.0",
+        "skipped": true,
+        "status": "skipped",
+        "verified": false,
+        "fixture_count": 0,
+        "reason": "PUML_ORACLE_JAR not set",
+        "comparison_only": true,
+        "runtime_dependency": false,
+        "build_dependency": false,
+        "java_attempted": false
+    });
+    std::fs::write(
+        &skipped_input,
+        serde_json::to_string_pretty(&skipped_report).expect("skipped report should serialize"),
+    )
+    .expect("skipped report should be writable");
+
+    let skipped_out = Command::new("python3")
+        .arg(oracle_report_summary_script())
+        .arg("--input")
+        .arg(&skipped_input)
+        .arg("--markdown")
+        .arg(&skipped_md)
+        .arg("--json")
+        .arg(&skipped_summary_json)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("failed to invoke oracle_report_summary.py on skipped report");
+    assert!(
+        skipped_out.status.success(),
+        "oracle_report_summary.py should succeed on skipped report; stderr: {}",
+        String::from_utf8_lossy(&skipped_out.stderr)
+    );
+    let skipped_summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&skipped_summary_json)
+            .expect("skipped summary JSON should be readable"),
+    )
+    .expect("skipped summary JSON should parse");
+    assert_eq!(skipped_summary["skipped"].as_bool(), Some(true));
+    assert_eq!(skipped_summary["verified"].as_bool(), Some(false));
+    assert_eq!(skipped_summary["gate_status"].as_str(), Some("skipped"));
+    assert_eq!(skipped_summary["fixture_count"].as_u64(), Some(0));
+    let skipped_md_raw =
+        std::fs::read_to_string(&skipped_md).expect("skipped markdown should be readable");
+    assert!(skipped_md_raw.contains("Status: skipped"));
+    assert!(skipped_md_raw.contains("Verified: false"));
+    assert!(skipped_md_raw.contains("A skipped report is not parity evidence."));
+
+    // 2. Non-skipped zero-fixture report must be marked unavailable + unverified
+    let empty_input = repo_path("target/oracle_report_summary_empty.json");
+    let empty_md = repo_path("target/oracle_report_summary_empty.md");
+    let empty_summary_json = repo_path("target/oracle_report_summary_empty.summary.json");
+    let empty_report = serde_json::json!({
+        "schema_version": "1.0",
+        "timestamp": "2026-05-25T00:00:00Z",
+        "jar_version": "PlantUML version 1.2026.3",
+        "summary": {
+            "total": 0,
+            "match": 0,
+            "drift": 0,
+            "puml_only": 0,
+            "jar_only": 0,
+            "both_fail": 0
+        },
+        "fixtures": []
+    });
+    std::fs::write(
+        &empty_input,
+        serde_json::to_string_pretty(&empty_report).expect("empty report should serialize"),
+    )
+    .expect("empty report should be writable");
+
+    let empty_out = Command::new("python3")
+        .arg(oracle_report_summary_script())
+        .arg("--input")
+        .arg(&empty_input)
+        .arg("--markdown")
+        .arg(&empty_md)
+        .arg("--json")
+        .arg(&empty_summary_json)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("failed to invoke oracle_report_summary.py on empty report");
+    assert!(
+        empty_out.status.success(),
+        "oracle_report_summary.py should succeed on empty report; stderr: {}",
+        String::from_utf8_lossy(&empty_out.stderr)
+    );
+    let empty_summary: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&empty_summary_json)
+            .expect("empty summary JSON should be readable"),
+    )
+    .expect("empty summary JSON should parse");
+    assert_eq!(empty_summary["skipped"].as_bool(), Some(false));
+    assert_eq!(empty_summary["verified"].as_bool(), Some(false));
+    assert_eq!(empty_summary["gate_status"].as_str(), Some("unavailable"));
+    assert_eq!(empty_summary["fixture_count"].as_u64(), Some(0));
+    let empty_md_raw =
+        std::fs::read_to_string(&empty_md).expect("empty markdown should be readable");
+    assert!(empty_md_raw.contains("Status: unavailable"));
+    assert!(empty_md_raw.contains("Verified: false"));
+    assert!(empty_md_raw.contains("No fixtures were verified."));
 }
 
 // ---------------------------------------------------------------------------
@@ -951,8 +1231,8 @@ fn oracle_script_renders_ours_to_temp_outputs_without_overwrite() {
         std::fs::read_to_string(&script).expect("scripts/oracle.sh must be readable");
 
     assert!(
-        script_contents.contains("--output \"${OUR_SVG}\""),
-        "oracle.sh must render puml output into its temp oracle path"
+        script_contents.contains("--output - > \"${OUR_SVG}\""),
+        "oracle.sh must stream puml SVG output via `--output -` into its temp oracle path"
     );
     assert!(
         !script_contents.contains("--overwrite"),

@@ -157,12 +157,45 @@ fn promoted_oracle_gate_changes_run_full_oracle_and_sentinel_tests() {
         assert_output_contains(
             &output,
             &[
+                "run_full_gate=true",
                 "run_oracle=true",
                 "run_oracle_smoke=true",
                 "run_diff_oracle_smoke=false",
             ],
         );
     }
+}
+
+#[test]
+fn oracle_contract_files_trigger_full_oracle_and_sentinel_tests() {
+    for path in [
+        "scripts/oracle.sh",
+        "scripts/oracle_report_gate.py",
+        "scripts/oracle_svg.py",
+        "tests/oracle_report_contracts.py",
+        "scripts/ci-classify-changes.py",
+    ] {
+        let output = classify(&[path]);
+
+        assert_output_contains(
+            &output,
+            &[
+                "run_full_gate=true",
+                "run_oracle=true",
+                "run_oracle_smoke=true",
+            ],
+        );
+    }
+
+    let workflow = classify(&[".github/workflows/oracle.yml"]);
+    assert_output_contains(
+        &workflow,
+        &[
+            "run_oracle=true",
+            "run_oracle_smoke=true",
+            "run_diff_oracle_smoke=false",
+        ],
+    );
 }
 
 #[test]

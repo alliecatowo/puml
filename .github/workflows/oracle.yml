@@ -11,12 +11,16 @@ on:
       - 'crates/**'
       - 'tests/fixtures/**'
       - 'tests/oracle_smoke.rs'
+      - 'tests/oracle_report_contracts.py'
       - 'tests/oracle_promoted_fixtures.json'
       - 'docs/examples/**'
       - 'stdlib/**'
       - 'scripts/oracle.sh'
+      - 'scripts/oracle_report_gate.py'
+      - 'scripts/oracle_svg.py'
       - 'scripts/oracle_report_summary.py'
       - 'scripts/oracle_promoted_gate.py'
+      - 'scripts/ci-classify-changes.py'
       - '.github/workflows/oracle.yml'
   push:
     branches:
@@ -28,12 +32,16 @@ on:
       - 'crates/**'
       - 'tests/fixtures/**'
       - 'tests/oracle_smoke.rs'
+      - 'tests/oracle_report_contracts.py'
       - 'tests/oracle_promoted_fixtures.json'
       - 'docs/examples/**'
       - 'stdlib/**'
       - 'scripts/oracle.sh'
+      - 'scripts/oracle_report_gate.py'
+      - 'scripts/oracle_svg.py'
       - 'scripts/oracle_report_summary.py'
       - 'scripts/oracle_promoted_gate.py'
+      - 'scripts/ci-classify-changes.py'
       - '.github/workflows/oracle.yml'
   workflow_dispatch:
 
@@ -200,83 +208,38 @@ jobs:
       #   exit 1 = 50% <= match% < 80%  (WARN, advisory)
       #   exit 2 = match% < 50%  (HARD FAIL)
       #   exit 3 = promoted fixture regression  (HARD FAIL)
+      #   exit 4 = execution or report error  (HARD FAIL)
       - name: Run oracle conformance suite (scripts/oracle.sh)
         if: steps.changes.outputs.run_oracle == 'true'
         id: oracle
         env:
           PUML_ORACLE_JAR: ${{ github.workspace }}/${{ env.PLANTUML_JAR }}
         run: |
-          set +e
-          ./scripts/oracle.sh
-          ORACLE_EXIT=$?
-          set -e
-
-          echo "exit_code=${ORACLE_EXIT}" >> "${GITHUB_OUTPUT}"
-
-          if [[ -f docs/benchmarks/oracle_report.json ]]; then
-            TOTAL=$(jq  '.summary.total'      docs/benchmarks/oracle_report.json)
-            MATCH=$(jq  '.summary.match'      docs/benchmarks/oracle_report.json)
-            DRIFT=$(jq  '.summary.drift'      docs/benchmarks/oracle_report.json)
-            PONLY=$(jq  '.summary.puml_only'  docs/benchmarks/oracle_report.json)
-            JONLY=$(jq  '.summary.jar_only'   docs/benchmarks/oracle_report.json)
-            BFAIL=$(jq  '.summary.both_fail'  docs/benchmarks/oracle_report.json)
-            JVER=$(jq -r '.jar_version'       docs/benchmarks/oracle_report.json)
-
-            if [[ "${TOTAL}" -gt 0 ]]; then
-              MATCH_PCT=$(( MATCH * 100 / TOTAL ))
-            else
-              MATCH_PCT=0
-            fi
-
-            {
-              echo "total=${TOTAL}"
-              echo "match=${MATCH}"
-              echo "drift=${DRIFT}"
-              echo "puml_only=${PONLY}"
-              echo "jar_only=${JONLY}"
-              echo "both_fail=${BFAIL}"
-              echo "match_pct=${MATCH_PCT}"
-              echo "jar_version=${JVER}"
-            } >> "${GITHUB_OUTPUT}"
-          fi
-
-          # exit 2 (<50% match) and exit 3 (promoted fixture regression) are
-          # hard CI failures; 0 and 1 are broad-corpus advisory/pass statuses.
-          if [[ ! -f docs/benchmarks/oracle_report.json ]]; then
-            echo "[oracle] HARD FAIL: missing report file after oracle.sh exit ${ORACLE_EXIT}" >&2
-            exit 1
-          fi
-
-          if [[ "${ORACLE_EXIT}" -eq 2 ]]; then
-            echo "[oracle] HARD FAIL: match% < 50%" >&2
-            exit 2
-          fi
-          if [[ "${ORACLE_EXIT}" -eq 3 ]]; then
-            echo "[oracle] HARD FAIL: promoted oracle fixture gate failed" >&2
-            exit 3
-          fi
-          if [[ "${ORACLE_EXIT}" -lt 0 || "${ORACLE_EXIT}" -gt 3 ]]; then
-            echo "[oracle] HARD FAIL: unexpected oracle.sh exit code ${ORACLE_EXIT}" >&2
-            exit "${ORACLE_EXIT}"
-          fi
-          exit 0
+          ORACLE_OUTPUT_DIR="$(mktemp -d "${RUNNER_TEMP}/puml-oracle.XXXXXX")"
+          printf 'ORACLE_OUTPUT_DIR=%s\n' "${ORACLE_OUTPUT_DIR}" >> "${GITHUB_ENV}"
+          STARTED_AT="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          ORACLE_EXIT=0
+          ./scripts/oracle.sh --require-jar --report-file "${ORACLE_OUTPUT_DIR}/oracle_report.json" || ORACLE_EXIT=$?
+          python3 -E -B scripts/oracle_report_gate.py validate-ci \
+            --repo-root . \
+            --report "${ORACLE_OUTPUT_DIR}/oracle_report.json" \
+            --manifest tests/oracle_promoted_fixtures.json \
+            --jar-version "${PLANTUML_VERSION}" \
+            --started-at "${STARTED_AT}" \
+            --exit-code "${ORACLE_EXIT}" \
+            --github-output "${GITHUB_OUTPUT}"
 
       - name: Publish oracle report summary
-        if: always() && steps.changes.outputs.run_oracle == 'true'
+        if: always() && steps.oracle.outputs.report_valid == 'true'
         id: oracle-summary
         run: |
-          if [[ ! -f docs/benchmarks/oracle_report.json ]]; then
-            echo "Oracle JSON report was not produced; skipping summary publication."
-            exit 0
-          fi
-
           python3 scripts/oracle_report_summary.py \
-            --input docs/benchmarks/oracle_report.json \
-            --markdown docs/benchmarks/oracle_report.md \
-            --json docs/benchmarks/oracle_report_summary.json \
-            --pages-dir target/oracle-report-pages
+            --input "${ORACLE_OUTPUT_DIR}/oracle_report.json" \
+            --markdown "${ORACLE_OUTPUT_DIR}/oracle_report.md" \
+            --json "${ORACLE_OUTPUT_DIR}/oracle_report_summary.json" \
+            --pages-dir "${ORACLE_OUTPUT_DIR}/pages"
 
-          cat docs/benchmarks/oracle_report.md >> "${GITHUB_STEP_SUMMARY}"
+          cat "${ORACLE_OUTPUT_DIR}/oracle_report.md" >> "${GITHUB_STEP_SUMMARY}"
 
       # Run the oracle_smoke sentinel tests only for manual runs and changes
       # to the oracle workflow/script/test files (no --include-ignored).
@@ -298,27 +261,27 @@ jobs:
 
       # Upload artifacts: oracle_report.json, plus the smoke log when run.
       - name: Upload oracle artifacts
-        if: always() && steps.changes.outputs.run_oracle == 'true'
+        if: always() && steps.oracle.outputs.report_valid == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: oracle-report-${{ github.run_number }}
           if-no-files-found: warn
           retention-days: 90
           path: |
-            docs/benchmarks/oracle_report.json
-            docs/benchmarks/oracle_report_summary.json
-            docs/benchmarks/oracle_report.md
-            target/oracle-report-pages/**
+            ${{ env.ORACLE_OUTPUT_DIR }}/oracle_report.json
+            ${{ env.ORACLE_OUTPUT_DIR }}/oracle_report_summary.json
+            ${{ env.ORACLE_OUTPUT_DIR }}/oracle_report.md
+            ${{ env.ORACLE_OUTPUT_DIR }}/pages/**
 
       - name: Upload oracle Pages artifact
-        if: always() && steps.changes.outputs.run_oracle == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && steps.oracle-summary.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           name: oracle-report-pages-${{ github.run_number }}
-          path: target/oracle-report-pages
+          path: ${{ env.ORACLE_OUTPUT_DIR }}/pages
 
       - name: Upload oracle_smoke test log
-        if: always() && steps.changes.outputs.run_oracle == 'true' && steps.changes.outputs.run_oracle_smoke == 'true'
+        if: always() && (steps.cargo-oracle-smoke.outcome == 'success' || steps.cargo-oracle-smoke.outcome == 'failure')
         uses: actions/upload-artifact@v7
         with:
           name: oracle-smoke-test-log-${{ github.run_number }}
@@ -326,48 +289,40 @@ jobs:
           retention-days: 90
           path: /tmp/oracle_smoke_test.log
 
-      # Post a Markdown summary comment on the PR.
-      # Guarded: only when we have real oracle data (total is a non-null number).
-      # The 'null' string guard is needed because GitHub Actions renders unset
-      # step outputs as the string "null" rather than an empty string.
+      # Post a PR summary whenever a complete report was validated, including
+      # blocking conformance failures (exit 2/3), never on exit 4 errors.
       - name: Comment on PR with oracle summary
-        if: >-
-          steps.changes.outputs.run_oracle == 'true' &&
-          github.event_name == 'pull_request' &&
-          steps.oracle.outputs.total != '' &&
-          steps.oracle.outputs.total != 'null'
+        if: (success() || failure()) && github.event_name == 'pull_request' && steps.oracle.outputs.report_valid == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXIT_CODE: ${{ steps.oracle.outputs.exit_code }}
+          TOTAL: ${{ steps.oracle.outputs.total }}
+          MATCH: ${{ steps.oracle.outputs.match }}
+          DRIFT: ${{ steps.oracle.outputs.drift }}
+          PUML_ONLY: ${{ steps.oracle.outputs.puml_only }}
+          JAR_ONLY: ${{ steps.oracle.outputs.jar_only }}
+          BOTH_FAIL: ${{ steps.oracle.outputs.both_fail }}
+          MATCH_PCT: ${{ steps.oracle.outputs.match_pct }}
+          JAR_VERSION: ${{ steps.oracle.outputs.jar_version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          EXIT_CODE="${{ steps.oracle.outputs.exit_code }}"
-          TOTAL="${{ steps.oracle.outputs.total }}"
-          MATCH="${{ steps.oracle.outputs.match }}"
-          DRIFT="${{ steps.oracle.outputs.drift }}"
-          PUML_ONLY="${{ steps.oracle.outputs.puml_only }}"
-          JAR_ONLY="${{ steps.oracle.outputs.jar_only }}"
-          BOTH_FAIL="${{ steps.oracle.outputs.both_fail }}"
-          MATCH_PCT="${{ steps.oracle.outputs.match_pct }}"
-          JAR_VERSION="${{ steps.oracle.outputs.jar_version }}"
-          RUN_NUMBER="${{ github.run_number }}"
-          RUN_ID="${{ github.run_id }}"
-          SERVER_URL="${{ github.server_url }}"
-          REPOSITORY="${{ github.repository }}"
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-
-          if [[ "${EXIT_CODE}" -eq 0 ]]; then
-            STATUS="PASS (>=80% match)"
-          elif [[ "${EXIT_CODE}" -eq 1 ]]; then
-            STATUS="WARN (50-79% match)"
-          else
-            STATUS="FAIL (<50% match)"
-          fi
+          case "${EXIT_CODE}" in
+            0) STATUS="PASS (>=80% match)" ;;
+            1) STATUS="WARN (50–79% match)" ;;
+            2) STATUS="FAIL (<50% match)" ;;
+            3) STATUS="FAIL (promoted fixture regression)" ;;
+          esac
+          RUN_NUMBER="${GITHUB_RUN_NUMBER}"
+          RUN_ID="${GITHUB_RUN_ID}"
+          SERVER_URL="${GITHUB_SERVER_URL}"
+          REPOSITORY="${GITHUB_REPOSITORY}"
 
           REPORT_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
 
           # Write body to a temp file to avoid any shell quoting issues.
           BODY_FILE="$(mktemp)"
-          if [[ -f docs/benchmarks/oracle_report.md ]]; then
-            cat docs/benchmarks/oracle_report.md > "${BODY_FILE}"
+          if [[ -f "${ORACLE_OUTPUT_DIR}/oracle_report.md" ]]; then
+            cat "${ORACLE_OUTPUT_DIR}/oracle_report.md" > "${BODY_FILE}"
             {
               echo ""
               echo "Actions artifact: [oracle-report-${RUN_NUMBER}](${REPORT_URL})"
