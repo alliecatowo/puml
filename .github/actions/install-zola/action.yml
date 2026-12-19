@@ -1,0 +1,35 @@
+name: Install Zola
+description: >
+  Download a pinned version of Zola from GitHub Releases, SHA-256-verify it,
+  extract the binary under the runner temp directory, and add it to PATH.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Zola (pinned, verified)
+      shell: bash
+      env:
+        ZOLA_VERSION: "0.19.2"
+        # SHA-256 of zola-v0.19.2-x86_64-unknown-linux-gnu.tar.gz
+        ZOLA_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"
+      run: |
+        set -euo pipefail
+
+        if [[ "$(uname -m)" != "x86_64" ]]; then
+          echo "[install-zola] Unsupported architecture: $(uname -m)" >&2
+          exit 1
+        fi
+
+        TARBALL="zola-v${ZOLA_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+        INSTALL_DIR="${RUNNER_TEMP}/zola-${ZOLA_VERSION}"
+        mkdir -p "${INSTALL_DIR}"
+        curl -fsSL -o "${INSTALL_DIR}/${TARBALL}" \
+          "https://github.com/getzola/zola/releases/download/v${ZOLA_VERSION}/${TARBALL}"
+
+        # SHA-256 verification: hard fail on mismatch.
+        sha256sum "${INSTALL_DIR}/${TARBALL}"
+        echo "${ZOLA_SHA256}  ${INSTALL_DIR}/${TARBALL}" | sha256sum --check --strict
+
+        tar -xzf "${INSTALL_DIR}/${TARBALL}" -C "${INSTALL_DIR}"
+        "${INSTALL_DIR}/zola" --version
+        echo "${INSTALL_DIR}" >> "${GITHUB_PATH}"
