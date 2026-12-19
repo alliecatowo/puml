@@ -418,7 +418,10 @@ impl SequenceStyle {
         }
         if hex_color_is_dark(&self.participant_background_color) {
             "#ffffff"
-        } else if self.participant_background_color == PLANTUML_PARTICIPANT_FILL {
+        } else if self
+            .participant_background_color
+            .eq_ignore_ascii_case(PLANTUML_PARTICIPANT_FILL)
+        {
             "#000000"
         } else {
             "#111111"

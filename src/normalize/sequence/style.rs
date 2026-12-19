@@ -154,7 +154,12 @@ impl SequenceNormalizeState {
         groups::mark_group_content(&mut self.group_stack);
         let preset = resolve_sequence_theme_preset(&name)
             .map_err(|msg| Diagnostic::error(msg).with_span(span))?;
-        self.style = preset.style;
+        // `plain` and `_none_` mean "no theme": keep the sequence default. The
+        // presets themselves stay on the base other diagram families share.
+        self.style = match preset.name {
+            "plain" | "_none_" => SequenceStyle::sequence_default(),
+            _ => preset.style,
+        };
         Ok(())
     }
 

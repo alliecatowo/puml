@@ -26,6 +26,16 @@ fn unstyled_sequence_paints_plantuml_default_colors() {
 }
 
 #[test]
+fn plain_and_none_themes_match_the_unstyled_sequence() {
+    let unstyled = render_source_to_svg("@startuml\nAlice -> Bob: hi\n@enduml\n").expect("renders");
+    for theme in ["plain", "_none_"] {
+        let source = format!("@startuml\n!theme {theme}\nAlice -> Bob: hi\n@enduml\n");
+        let svg = render_source_to_svg(&source).expect("renders");
+        assert_eq!(hex_paints(&svg), hex_paints(&unstyled), "{theme}");
+    }
+}
+
+#[test]
 fn explicit_participant_skinparams_still_win() {
     let svg = render_source_to_svg(
         "@startuml\nskinparam participantBackgroundColor #102030\nAlice -> Bob: hi\n@enduml\n",

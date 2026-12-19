@@ -1777,8 +1777,8 @@ fn theme_plain_produces_default_style_colors_in_model_dump() {
         .clone();
     let json: Value = serde_json::from_slice(&out).unwrap();
     let style = &json["style"];
-    assert_eq!(style["arrow_color"], "#111");
-    assert_eq!(style["participant_background_color"], "#f6f6f6");
+    assert_eq!(style["arrow_color"], "#181818");
+    assert_eq!(style["participant_background_color"], "#e2e2f0");
     assert_eq!(style["note_background_color"], "#fff8c4");
 }
 
