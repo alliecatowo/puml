@@ -33,6 +33,7 @@ pub(super) fn render_box_grid_relation_labels(
     // (x, y, w, h) of each package frame, paired with its member node-id list.
     pkg_frame_boxes: &[((i32, i32, i32, i32), &[String])],
     pending_labels: Vec<BoxGridPendingLabel>,
+    has_nested_groups: bool,
 ) {
     let mut by_target: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, pl) in pending_labels.iter().enumerate() {
@@ -180,15 +181,83 @@ pub(super) fn render_box_grid_relation_labels(
 
     // #1496: push edge labels out of frame-header bands so they don't overlap
     // the white package-name text rendered in the dark top strip of each frame.
-    for entry in adjusted_labels.iter_mut().flatten() {
-        let (lx, ly, _, _) = entry;
-        for &((fx, fy, fw, _fh), _members) in pkg_frame_boxes {
-            let header_top = fy;
-            let header_bot = fy + FRAME_HEADER_H;
-            // Is the label baseline inside the header band horizontally and vertically?
-            if *lx >= fx && *lx <= fx + fw && *ly >= header_top && *ly < header_bot {
-                // Push the label above the header with a small gap.
+    for (idx, entry) in adjusted_labels.iter_mut().enumerate() {
+        let Some((lx, ly, text, _)) = entry.as_mut() else {
+            continue;
+        };
+        let in_header = |x: i32, y: i32| -> Option<i32> {
+            pkg_frame_boxes.iter().find_map(|&((fx, fy, fw, _fh), _)| {
+                (x >= fx && x <= fx + fw && y >= fy && y < fy + FRAME_HEADER_H).then_some(fy)
+            })
+        };
+        if let Some(header_top) = in_header(*lx, *ly) {
+            let mut relocated = false;
+            if has_nested_groups {
+                let half_w = (crate::render::text_metrics::monospace_width(text, 7) + 2) / 2;
+                let straddles_border = |x: i32, y: i32| -> bool {
+                    pkg_frame_boxes.iter().any(|&((fx, fy, fw, fh), _)| {
+                        y + 6 >= fy
+                            && y - 14 <= fy + fh
+                            && ((x - half_w - 4 < fx + fw && x + half_w + 4 > fx + fw)
+                                || (x - half_w - 4 < fx && x + half_w + 4 > fx))
+                    })
+                };
+                if let Some((ax, ay)) = pending_labels[idx]
+                    .edge_points
+                    .windows(2)
+                    .filter_map(|seg| {
+                        let dx = (seg[1].0 - seg[0].0).abs();
+                        let dy = (seg[1].1 - seg[0].1).abs();
+                        if dy <= dx && dx >= 60 {
+                            let cx = (seg[0].0 + seg[1].0) / 2;
+                            let cy = (seg[0].1 + seg[1].1) / 2 - 12;
+                            if in_header(cx, cy).is_none() && !straddles_border(cx, cy) {
+                                return Some((dx, (cx, cy)));
+                            }
+                        }
+                        None
+                    })
+                    .max_by_key(|&(len, _)| len)
+                    .map(|(_, pt)| pt)
+                {
+                    *lx = ax;
+                    *ly = ay;
+                    relocated = true;
+                }
+            }
+            if !relocated {
                 *ly = header_top - 6;
+            }
+        }
+    }
+
+    // For nested-group layouts, keep edge-label text + background rects from
+    // straddling a vertical package-frame border and punching white bites out
+    // of the border stroke.
+    if has_nested_groups {
+        for entry in adjusted_labels.iter_mut().flatten() {
+            let (lx, ly, text, _) = entry;
+            if text.is_empty() {
+                continue;
+            }
+            let half_w = (crate::render::text_metrics::monospace_width(text, 7) + 2) / 2;
+            for &((fx, fy, fw, fh), _members) in pkg_frame_boxes {
+                if *ly + 6 < fy || *ly - 14 > fy + fh {
+                    continue;
+                }
+                let frame_left = fx;
+                let frame_right = fx + fw;
+                let label_left = *lx - half_w - 4;
+                let label_right = *lx + half_w + 4;
+                if label_left < frame_right && label_right > frame_right && *lx >= frame_right - 16
+                {
+                    *lx = frame_right + half_w + 8;
+                } else if label_left < frame_left
+                    && label_right > frame_left
+                    && *lx <= frame_left + 16
+                {
+                    *lx = frame_left - half_w - 8;
+                }
             }
         }
     }
@@ -322,6 +391,63 @@ fn clear_labels_from_obstacles(
                 break;
             }
         }
+    }
+}
+
+/// Choose an anchor point for an orthogonal edge's label.
+///
+/// For nested-group layouts with bent polylines (`orth_pts.len() >= 4`),
+/// prefers a substantial interior horizontal branch (`len >= 60px` and `>= 55%`
+/// of the longest segment) over a shared vertical stub, and places vertical-
+/// detour labels clearly to the right of the vertical stroke (`half_w + 8`) so
+/// they neither strike the edge nor graze adjacent detour tracks.
+pub(super) fn choose_orthogonal_label_point(
+    orth_pts: &[(i32, i32)],
+    src: (i32, i32),
+    tgt: (i32, i32),
+    label_text: Option<&str>,
+    has_nested_groups: bool,
+) -> (i32, i32) {
+    let seg_len = |seg: &[(i32, i32)]| -> i32 {
+        (seg[1].0 - seg[0].0).abs().max((seg[1].1 - seg[0].1).abs())
+    };
+    let longest_seg = orth_pts.windows(2).max_by_key(|seg| seg_len(seg));
+    let chosen_seg = if has_nested_groups && orth_pts.len() >= 4 {
+        let max_len = longest_seg.map(seg_len).unwrap_or(0);
+        let interior_horiz = orth_pts
+            .windows(2)
+            .enumerate()
+            .filter(|&(idx, seg)| {
+                idx > 0
+                    && idx + 2 < orth_pts.len()
+                    && (seg[1].1 - seg[0].1).abs() <= (seg[1].0 - seg[0].0).abs()
+            })
+            .max_by_key(|&(_, seg)| seg_len(seg))
+            .map(|(_, seg)| seg);
+        match interior_horiz {
+            Some(seg) if seg_len(seg) >= 60 && seg_len(seg) * 20 >= max_len * 11 => Some(seg),
+            _ => longest_seg,
+        }
+    } else {
+        longest_seg
+    };
+    match chosen_seg {
+        Some(seg) => {
+            let is_horiz = (seg[1].1 - seg[0].1).abs() <= (seg[1].0 - seg[0].0).abs();
+            let mx = (seg[0].0 + seg[1].0) / 2;
+            let my = (seg[0].1 + seg[1].1) / 2;
+            if is_horiz {
+                (mx, my - 12)
+            } else if has_nested_groups {
+                let half_w = label_text
+                    .map(|t| (crate::render::text_metrics::monospace_width(t, 7) + 2) / 2)
+                    .unwrap_or(0);
+                (mx + half_w + 8, my)
+            } else {
+                (mx + 12, my)
+            }
+        }
+        None => ((src.0 + tgt.0) / 2, (src.1 + tgt.1) / 2 - 12),
     }
 }
 
