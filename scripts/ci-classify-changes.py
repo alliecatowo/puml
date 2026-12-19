@@ -35,6 +35,7 @@ FULL_GATE_EXACT = {
     "scripts/bench_gate.py",
     "scripts/bench_run.py",
     "scripts/ci-classify-changes.py",
+    "scripts/ci-test-classify-changes.py",
     ".github/workflows/pr-gate.yml",
 }
 
@@ -177,8 +178,9 @@ def classify(paths: list[str]) -> dict[str, bool]:
             run_diff_oracle_smoke = True
             handled = True
 
+        # Gate flags only ever turn on: a path that needs no gate must not clear
+        # one that another path in the same change already requested.
         if path.startswith("docs/examples/"):
-            run_full_gate = False
             docs_examples_changed = True
             run_site_smoke = True
             handled = True
