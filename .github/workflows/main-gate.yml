@@ -31,26 +31,7 @@ jobs:
           fetch-depth: 0 # the timing gate builds an exact pinned reference
 
       - name: Free disk space on runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Disk before reclaim:"
-          df -h /
-          # Remove pre-installed software we don't use on Rust+Python CI.
-          # Reclaims ~25-30 GiB. https://github.com/actions/runner-images/issues/2840
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /opt/ghc \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/lib/android \
-            /usr/share/swift \
-            "$AGENT_TOOLSDIRECTORY" || true
-          # Clean apt + docker caches.
-          sudo apt-get clean
-          docker image prune -af 2>/dev/null || true
-          echo "Disk after reclaim:"
-          df -h /
+        run: ./scripts/ci-free-disk.sh
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable

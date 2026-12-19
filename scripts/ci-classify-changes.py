@@ -28,6 +28,7 @@ WASM_SITE_FILES = {
 }
 
 FULL_GATE_EXACT = {
+    "scripts/ci-free-disk.sh",
     "Cargo.toml",
     "Cargo.lock",
     "scripts/check-all.sh",
