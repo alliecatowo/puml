@@ -649,3 +649,18 @@ fn sequence_style_sources_and_apply_helper_enforce_precedence_and_idempotency() 
     assert_eq!(themed.participant_font_color_resolved(), "#111111");
     assert_eq!(themed.message_font_color_resolved(), "#2f4f6f");
 }
+
+#[test]
+fn rejected_skinparam_color_keeps_default_provenance_and_plantuml_paint() {
+    // A value the classifier rejects is never applied, so the slot stays
+    // `Default` and still receives the PlantUML colour.
+    let src = "\
+@startuml
+skinparam ParticipantBackgroundColor #zz
+Alice -> Bob: rejected
+@enduml
+";
+    let svg = run_cli_source(src, &["--style", "plantuml"]);
+    assert!(svg.contains("fill=\"#e2e2f0\" stroke=\"#181818\""));
+    assert!(!svg.contains("#f6f6f6"));
+}
