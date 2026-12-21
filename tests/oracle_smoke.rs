@@ -91,6 +91,21 @@ fn oracle_skip_sentinel() {
     );
 }
 
+#[test]
+fn full_oracle_report_contracts_without_java() {
+    let output = Command::new("python3")
+        .args(["-E", "-B"])
+        .arg(repo_path("tests/oracle_report_contracts.py"))
+        .output()
+        .expect("failed to run the oracle report contracts");
+    assert!(
+        output.status.success(),
+        "oracle report contracts failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // oracle_report_schema_is_stable
 // ---------------------------------------------------------------------------
@@ -168,6 +183,12 @@ fn oracle_report_schema_is_stable() {
         );
     }
 
+    // promoted_gate must be an object
+    assert!(
+        v["promoted_gate"].is_object(),
+        "report must have 'promoted_gate' object"
+    );
+
     // fixtures must be an array
     assert!(
         v["fixtures"].is_array(),
@@ -208,7 +229,7 @@ fn oracle_report_schema_is_stable() {
         );
     }
 
-    // Soft-assert: exit code must be 0, 1, or 2
+    // Soft-assert: exit code must be 0, 1, 2, or 3
     assert!(
         matches!(code, 0..=3),
         "oracle.sh must exit 0, 1, 2, or 3 (got {code}); stderr: {}",

@@ -37,6 +37,11 @@ FULL_GATE_EXACT = {
     "scripts/bench_gate.py",
     "scripts/bench_run.py",
     "scripts/ci-classify-changes.py",
+    "scripts/oracle.sh",
+    "scripts/oracle_report_gate.py",
+    "scripts/oracle_svg.py",
+    "scripts/oracle_promoted_gate.py",
+    "scripts/oracle_report_summary.py",
     ".github/workflows/pr-gate.yml",
 }
 
@@ -92,7 +97,10 @@ ORACLE_EXACT = {
     "Cargo.toml",
     "Cargo.lock",
     "tests/oracle_promoted_fixtures.json",
+    "tests/oracle_report_contracts.py",
     "scripts/oracle.sh",
+    "scripts/oracle_report_gate.py",
+    "scripts/oracle_svg.py",
     "scripts/oracle_report_summary.py",
     "scripts/oracle_promoted_gate.py",
     "scripts/ci-classify-changes.py",
@@ -111,8 +119,11 @@ ORACLE_PREFIXES = (
 # Paths that additionally trigger the oracle_smoke sentinel test run.
 ORACLE_SMOKE_EXACT = {
     "tests/oracle_promoted_fixtures.json",
+    "tests/oracle_report_contracts.py",
     "tests/oracle_smoke.rs",
     "scripts/oracle.sh",
+    "scripts/oracle_report_gate.py",
+    "scripts/oracle_svg.py",
     "scripts/oracle_promoted_gate.py",
     "scripts/oracle_report_summary.py",
     "scripts/ci-classify-changes.py",
