@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
 mod autonumber;
+mod columns;
 mod create;
 mod finalize;
 mod geometry;
 mod structure;
 mod text;
 
-use crate::model::{ParticipantRole, SequenceDocument, SequenceEventKind, SequencePage};
+use crate::model::{SequenceDocument, SequenceEventKind, SequencePage};
 use crate::normalize;
 use crate::scene::{
     ActivationBox, GroupBox, GroupSeparator, Label, LayoutOptions, LifecycleMarker, Lifeline,
@@ -27,7 +28,7 @@ use text::{
     message_label_bounds, message_label_lines, message_label_top_clearance,
     metadata_block_right_edge, metadata_label_block_height, metadata_label_x,
     metadata_lines_block_height, metadata_lines_right_edge, multiline_metrics,
-    normalize_label_lines, row_units_for_height,
+    normalize_label_lines, row_units_for_height, title_block_right_edge,
 };
 
 const TEXT_LINE_HEIGHT: i32 = 16;
@@ -57,100 +58,54 @@ pub fn layout_pages(document: &SequenceDocument, options: LayoutOptions) -> Vec<
 }
 
 fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
-    let mut participants = Vec::with_capacity(document.participants.len());
-    let mut centers_by_id = BTreeMap::new();
-    let mut bounds_by_id = BTreeMap::new();
-
-    let mut max_participant_right = options.margin;
-    let participant_text_max_width = (options.participant_width - 16).max(8);
-    let participant_max_chars = (participant_text_max_width / 7).max(1) as usize;
-    let mut participant_lines_by_id = BTreeMap::new();
-    let mut max_participant_line_count = 1_i32;
-    for participant in &document.participants {
-        let lines = normalize_label_lines(
-            &participant.display,
-            participant_max_chars,
-            options.text_overflow_policy,
-        );
-        max_participant_line_count = max_participant_line_count.max(lines.len() as i32);
-        participant_lines_by_id.insert(participant.id.clone(), lines);
-    }
-    let participant_height = (max_participant_line_count * 16) + 12;
-    let participant_height = participant_height.max(options.participant_height);
-
-    // Compute x/center positions for ALL participants (mid-flow created ones included)
-    // so routing has access to them.  Header boxes for mid-flow creates are deferred.
-    for (idx, participant) in document.participants.iter().enumerate() {
-        let x = options.margin + (idx as i32 * options.participant_spacing);
-        let center_x = x + options.participant_width / 2;
-        max_participant_right = max_participant_right.max(x + options.participant_width);
-        centers_by_id.insert(participant.id.clone(), center_x);
-        bounds_by_id.insert(participant.id.clone(), (x, x + options.participant_width));
-
-        // Skip the header box for participants created mid-flow — their box will
-        // be added when the `Create` event is processed below.
-        if document.created_participants.contains(&participant.id) {
-            // Still consume the display_lines entry to avoid leaking memory.
-            participant_lines_by_id.remove(&participant.id);
-            continue;
-        }
-
-        participants.push(ParticipantBox {
-            id: participant.id.clone(),
-            display_lines: participant_lines_by_id
-                .remove(&participant.id)
-                .unwrap_or_else(|| vec![participant.display.clone()]),
-            role: participant.role,
-            x,
-            y: options.margin,
-            width: options.participant_width,
-            height: participant_height,
-        });
-    }
+    let columns::ParticipantColumns {
+        mut participants,
+        centers_by_id,
+        bounds_by_id,
+        max_participant_right,
+        participant_height,
+        created_display_lines,
+    } = columns::compute_participant_columns(document, &options);
 
     let title_max_width = (max_participant_right - (options.margin * 2)).max(200);
     let title_max_chars = (title_max_width / 9).max(1) as usize;
     let header = document.header.as_ref().map(|text| Label {
         x: options.margin,
-        y: options.margin,
+        y: options.margin + 12,
         lines: normalize_label_lines(text, title_max_chars, options.text_overflow_policy),
         align: document.header_align,
     });
-    let header_block_height = metadata_label_block_height(header.as_ref());
+    let header_block_height = if header.is_some() {
+        12 + metadata_label_block_height(header.as_ref())
+    } else {
+        0
+    };
     let title = document.title.as_ref().map(|text| Label {
         x: options.margin,
-        y: options.margin + header_block_height,
+        y: options.margin + header_block_height + 16,
         lines: normalize_label_lines(text, title_max_chars, options.text_overflow_policy),
         align: Default::default(),
     });
 
     let title_block_height = if let Some(label) = &title {
-        (label.lines.len() as i32 * 24).max(options.title_height)
+        16 + (label.lines.len() as i32 * 24).max(options.title_height)
     } else {
         0
     };
+    let box_header_band = document
+        .participant_groups
+        .iter()
+        .map(|group| if group.label.is_some() { 22 } else { 10 })
+        .max()
+        .unwrap_or(0);
 
-    let participant_top = options.margin + header_block_height + title_block_height;
+    let participant_top =
+        options.margin + header_block_height + title_block_height + box_header_band;
     for p in &mut participants {
         p.y = participant_top;
     }
 
     let events_top = participant_top + participant_height + 24;
-
-    // Pre-build display-lines for mid-flow created participants so they can be
-    // used when the Create event is processed in the event loop below.
-    let mut created_display_lines: BTreeMap<String, (Vec<String>, ParticipantRole)> =
-        BTreeMap::new();
-    for participant in &document.participants {
-        if document.created_participants.contains(&participant.id) {
-            let lines = normalize_label_lines(
-                &participant.display,
-                participant_max_chars,
-                options.text_overflow_policy,
-            );
-            created_display_lines.insert(participant.id.clone(), (lines, participant.role));
-        }
-    }
 
     let mut messages: Vec<MessageLine> = Vec::new();
     let mut activations = Vec::new();
@@ -389,6 +344,7 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                     &document.created_participants,
                     &created_display_lines,
                     &centers_by_id,
+                    &bounds_by_id,
                     &options,
                     events_top,
                     &mut event_rows,
@@ -449,9 +405,21 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                     height,
                     text: text.clone(),
                 });
-                // Aligned notes don't advance the row counter.
+                // Reserve a clearance buffer (one label height, matching `ref`
+                // boxes) below the note so the next message label (drawn at
+                // `line_y - 8`) never clips into the note's bottom border.
+                // Aligned notes reuse the preceding note's row, advancing
+                // `event_rows` only when they extend further down.
                 if !aligned {
-                    event_rows += row_units_for_height(height, options.message_row_height);
+                    let vertical_span = (y - base_y).max(0) + height;
+                    event_rows +=
+                        row_units_for_height(vertical_span + 16, options.message_row_height);
+                } else {
+                    let needed_rows = row_units_for_height(
+                        (y + height + 16) - events_top,
+                        options.message_row_height,
+                    );
+                    event_rows = event_rows.max(needed_rows);
                 }
             }
             SequenceEventKind::GroupStart { kind, label } => {
@@ -532,7 +500,7 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                 None,
                 &mut event_rows,
                 events_top,
-                &centers_by_id,
+                &bounds_by_id,
                 &options,
                 &mut structures,
             ),
@@ -542,7 +510,7 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                 None,
                 &mut event_rows,
                 events_top,
-                &centers_by_id,
+                &bounds_by_id,
                 &options,
                 &mut structures,
             ),
@@ -552,7 +520,7 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                 None,
                 &mut event_rows,
                 events_top,
-                &centers_by_id,
+                &bounds_by_id,
                 &options,
                 &mut structures,
             ),
@@ -562,7 +530,7 @@ fn layout_page(document: &SequencePage, options: LayoutOptions) -> Scene {
                 Some(pixels.unwrap_or(options.message_row_height)),
                 &mut event_rows,
                 events_top,
-                &centers_by_id,
+                &bounds_by_id,
                 &options,
                 &mut structures,
             ),
