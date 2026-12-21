@@ -258,7 +258,7 @@ jobs:
       # ── Upload all assets to GitHub release ─────────────────────────────
       - name: Upload assets to GitHub release (Unix)
         if: matrix.os_family == 'unix'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
@@ -273,7 +273,7 @@ jobs:
 
       - name: Upload assets to GitHub release (Windows)
         if: matrix.os_family == 'windows'
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
@@ -319,7 +319,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload merged SHA256SUMS
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
@@ -381,7 +381,7 @@ jobs:
           cat checksums-wasm.sha256
 
       - name: Upload wasm artifact to GitHub release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           draft: true
           tag_name: ${{ needs.create-release.outputs.tag_name }}
